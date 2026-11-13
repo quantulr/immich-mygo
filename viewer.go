@@ -460,7 +460,7 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 		case isVideo && a.video.player != nil:
 			a.viewerVideo(c, v, photoStage, panel)
 		case v.gif != nil:
-			a.viewerGIF(c, v.gif, panel)
+			a.viewerGIF(c, v, panel)
 		case v.err != nil:
 			// The load states center in the photo's room, not the panel's.
 			ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
@@ -602,11 +602,14 @@ func (a *app) viewerVideo(c *ui.Context, v *viewer, stage ui.Rect, panel float32
 }
 
 // viewerGIF shows an animated image on the stage, fitted in the room the
-// details panel leaves as the photo is.
-func (a *app) viewerGIF(c *ui.Context, gif *ui.VideoPlayer, panel float32) {
+// details panel leaves as the photo is. It shares the photo's transition
+// with its thumbnail, so that closing the page flies it back as a still
+// does.
+func (a *app) viewerGIF(c *ui.Context, v *viewer, panel float32) {
 	ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
 		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-			ui.Video(c, gif).Fill().Fit(ui.Contain).Label("动图")
+			ui.Video(c, v.gif).Fill().Fit(ui.Contain).Label("动图").
+				Transition(photoFlight(v.id))
 		})
 	})
 }
