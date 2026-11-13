@@ -42,8 +42,10 @@ type viewer struct {
 	feed   *feed
 	id     string
 	dayKey string
-	// bm is the larger image once it loads; err why it did not.
+	// bm is the larger image once it loads; err why it did not. gif plays
+	// an animated image in its place, whose preview is a still.
 	bm  *ui.Bitmap
+	gif *ui.VideoPlayer
 	err error
 	// zoom is how much larger than fit the photo shows, pan how far its
 	// center is from the stage's, in DIPs.
@@ -109,12 +111,17 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 	v.feed = f
 	v.dayKey = dayKey
 	v.id = id
+	if v.gif != nil {
+		v.gif.Close()
+		v.gif = nil
+	}
 	v.bm = nil
 	v.err = nil
 	v.zoom, v.panX, v.panY = 1, 0, 0
 	// A video plays in the system's player, which reads it through the
 	// loopback server; another asset closes it.
-	if p := v.photo(); p != nil && p.Video {
+	p := v.photo()
+	if p != nil && p.Video {
 		a.playVideo(id)
 	} else {
 		a.stopVideo()
@@ -127,7 +134,7 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 		v.detailsAttempt++
 		v.favorite = false
 		v.favoriteBusy = false
-		if p := v.photo(); p != nil {
+		if p != nil {
 			v.favorite = p.Favorite
 		}
 		if v.showDetails {
@@ -137,6 +144,35 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 	v.attempt++
 	attempt := v.attempt
 	base, token := a.login.serverURL, a.login.user.Token
+	if p != nil && !p.Video && p.Duration > 0 {
+		// An animated image: its preview is a still, so the page plays the
+		// original. One that is no GIF after all falls back to the preview.
+		go func() {
+			dec, err := fetchGIF(base, token, id)
+			if err != nil {
+				a.loadViewerPreview(v, attempt, base, token, id)
+				return
+			}
+			a.update(func() {
+				if a.main.viewer != v || attempt != v.attempt {
+					return
+				}
+				player, err := ui.NewVideoPlayer(dec)
+				if err != nil {
+					a.loadViewerPreview(v, attempt, base, token, id)
+					return
+				}
+				v.gif = player.SetLoop(true)
+			})
+		}()
+		return
+	}
+	a.loadViewerPreview(v, attempt, base, token, id)
+}
+
+// loadViewerPreview loads the larger image of the asset shown, off the UI
+// thread and published through app.update.
+func (a *app) loadViewerPreview(v *viewer, attempt int, base, token, id string) {
 	go func() {
 		bm, err := fetchPreview(base, token, id)
 		a.update(func() {
@@ -164,7 +200,16 @@ func (a *app) reloadViewerPhoto() {
 // closeViewer puts the timeline back.
 func (a *app) closeViewer() {
 	a.stopVideo()
+	a.stopGIF()
 	a.main.viewer = nil
+}
+
+// stopGIF stops the animation the image page plays, if one plays.
+func (a *app) stopGIF() {
+	if v := a.main.viewer; v != nil && v.gif != nil {
+		v.gif.Close()
+		v.gif = nil
+	}
 }
 
 // toggleDetails shows or hides the details panel, loading what it tells the
@@ -337,6 +382,9 @@ func (v *viewer) photo() *photo {
 func (a *app) photoPage(c *ui.Context, v *viewer) {
 	p := v.photo()
 	isVideo := p != nil && p.Video
+	// animated tells an animated image, which plays in a video player: the
+	// stage gives it no zoom, nor the wheel, any more than a video's.
+	animated := !isVideo && p != nil && p.Duration > 0
 	// bm is what the stage shows: the larger image once it loads, or the
 	// thumbnail standing in for it, so that the photo flies in from its
 	// tile at once, not when the larger image comes.
@@ -411,6 +459,8 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 			})
 		case isVideo && a.video.player != nil:
 			a.viewerVideo(c, v, photoStage, panel)
+		case v.gif != nil:
+			a.viewerGIF(c, v.gif, panel)
 		case v.err != nil:
 			// The load states center in the photo's room, not the panel's.
 			ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
@@ -476,7 +526,7 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 	}
 	// A double click on the photo zooms to twice the fit, and back to it.
 	// The buttons keep theirs, which step the zoom instead.
-	if !isVideo && stage.DoubleClicked() {
+	if !isVideo && !animated && stage.DoubleClicked() {
 		if px, py, ok := stage.PointerPosition(); ok {
 			if v.zoomFactor() > 1 {
 				a.resetViewerZoom()
@@ -491,7 +541,7 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 	if stage.Shortcut(0, ui.KeyRight) {
 		a.viewerMove(1)
 	}
-	if !isVideo {
+	if !isVideo && !animated {
 		if stage.Shortcut(0, ui.KeyEqual) || stage.Shortcut(ui.Shift, ui.KeyEqual) {
 			a.zoomViewer(v.zoomFactor()*zoomStep, photoStage.W/2, photoStage.H/2, photoStage)
 		}
@@ -549,6 +599,16 @@ func (a *app) viewerVideo(c *ui.Context, v *viewer, stage ui.Rect, panel float32
 	if p.Err() == nil && p.Ready() {
 		a.viewerVideoControls(c, p, stage)
 	}
+}
+
+// viewerGIF shows an animated image on the stage, fitted in the room the
+// details panel leaves as the photo is.
+func (a *app) viewerGIF(c *ui.Context, gif *ui.VideoPlayer, panel float32) {
+	ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
+		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
+			ui.Video(c, gif).Fill().Fit(ui.Contain).Label("动图")
+		})
+	})
 }
 
 // viewerVideoWaiting says that the video is on its way, over its still.

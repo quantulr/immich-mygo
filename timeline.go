@@ -41,7 +41,8 @@ type photo struct {
 	// timeline marks as one; LiveVideo is the ID of that video.
 	Live      bool
 	LiveVideo string
-	// Duration is how long a video runs, in milliseconds.
+	// Duration is how long a video or an animated image runs, in
+	// milliseconds; zero for a still.
 	Duration int
 	Bm       *ui.Bitmap
 	// loading tells a thumbnail is on its way; failed that it did not come,
@@ -565,6 +566,43 @@ func fetchAssetImage(base, token, id string, size immichapi.AssetMediaSize, what
 		return nil, fmt.Errorf("无法读取%s：%v", what, err)
 	}
 	return bm, nil
+}
+
+// gifTimeout is how long reading an animated image's original may wait:
+// originals run larger than the images Immich keeps for the screen, and a
+// slow connection takes longer than a check to upload one.
+const gifTimeout = 30 * time.Second
+
+// fetchGIF returns a decoder of the animated GIF an asset's original holds.
+// The preview of an animated image is a still, so the page reads the
+// original to play it. An asset whose original is not a GIF fails here, and
+// the page shows its preview's picture instead.
+func fetchGIF(base, token, id string) (ui.VideoDecoder, error) {
+	assetID, err := uuid.Parse(id)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gifTimeout)
+	defer cancel()
+
+	client, err := immichClientTimeout(base, token, gifTimeout)
+	if err != nil {
+		return nil, err
+	}
+	size := immichapi.AssetMediaSizeOriginal
+	resp, err := client.ViewAssetWithResponse(ctx, assetID, &immichapi.ViewAssetParams{Size: &size})
+	if err != nil {
+		return nil, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(),
+		"没有找到原图，可能已被删除，或当前账号无权访问"); err != nil {
+		return nil, err
+	}
+	dec, err := ui.NewGIFDecoder(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("无法读取动图：%v", err)
+	}
+	return dec, nil
 }
 
 // fetchAssetDetails returns what the image page's details panel tells of an

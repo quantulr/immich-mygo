@@ -420,6 +420,7 @@ func (a *app) signOut() {
 	} else {
 		l.storageErr = ""
 	}
+	a.stopGIF()
 	a.main = mainState{}
 	a.thumbs.clear()
 	a.closeVideoServer()
