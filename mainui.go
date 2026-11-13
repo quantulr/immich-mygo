@@ -1651,7 +1651,10 @@ func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
 		if cell.Clicked() {
 			a.openAlbum(al)
 		}
-	}).Grow(1).Padding(12)
+	}).Grow(1).
+		// The scroll view starts clear of the field above it, the bar with
+		// it, while its albums keep their room from the card's edges.
+		Margin(12, 0, 0, 0).Padding(0, 12, 12, 12)
 }
 
 // openAlbum shows an album's days in place of the grid. The album last
