@@ -460,7 +460,7 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 		case isVideo && a.video.player != nil:
 			a.viewerVideo(c, v, photoStage, panel)
 		case v.gif != nil:
-			a.viewerGIF(c, v, panel)
+			a.viewerGIF(c, v, photoStage, panel)
 		case v.err != nil:
 			// The load states center in the photo's room, not the panel's.
 			ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
@@ -601,12 +601,21 @@ func (a *app) viewerVideo(c *ui.Context, v *viewer, stage ui.Rect, panel float32
 	}
 }
 
-// viewerGIF shows an animated image on the stage, fitted in the room the
-// details panel leaves as the photo is. It shares the photo's transition
-// with its thumbnail, so that closing the page flies it back as a still
-// does.
-func (a *app) viewerGIF(c *ui.Context, v *viewer, panel float32) {
+// viewerGIF shows an animated image on the stage, at the box its still
+// would take in the room the details panel leaves: the player taking over
+// from the still then moves nothing. It shares the photo's transition with
+// its thumbnail, so that closing the page flies it back as a still does.
+func (a *app) viewerGIF(c *ui.Context, v *viewer, stage ui.Rect, panel float32) {
+	w, h := v.gif.Size()
+	lay := v.layoutSize(stage, w, h)
 	ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
+		if lay.w > 0 {
+			ui.Video(c, v.gif).Absolute().Left(lay.x).Top(lay.y).
+				Width(lay.w).Height(lay.h).Fit(ui.Contain).
+				Label("动图").Transition(photoFlight(v.id))
+			return
+		}
+		// The first frame, before the stage's box is known.
 		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
 			ui.Video(c, v.gif).Fill().Fit(ui.Contain).Label("动图").
 				Transition(photoFlight(v.id))
@@ -696,9 +705,15 @@ type viewerLayout struct {
 // layout sizes the photo at its zoom, centers it, and keeps its pan within
 // the room the zoomed photo has around the stage's center.
 func (v *viewer) layout(stage ui.Rect, bm *ui.Bitmap) viewerLayout {
+	iw, ih := bm.Size()
+	return v.layoutSize(stage, iw, ih)
+}
+
+// layoutSize is layout of a picture of iw by ih pixels, as a video's frames
+// are sized before a bitmap of them exists.
+func (v *viewer) layoutSize(stage ui.Rect, iw, ih int) viewerLayout {
 	innerW := max(stage.W-2*viewerPad, 0)
 	innerH := max(stage.H-2*viewerPad, 0)
-	iw, ih := bm.Size()
 	if innerW <= 0 || innerH <= 0 || iw <= 0 || ih <= 0 {
 		return viewerLayout{}
 	}
