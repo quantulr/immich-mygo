@@ -48,9 +48,11 @@ type viewer struct {
 	gif *ui.VideoPlayer
 	err error
 	// zoom is how much larger than fit the photo shows, pan how far its
-	// center is from the stage's, in DIPs.
+	// center is from the stage's, in DIPs. panning tells that the press
+	// under way began on the photo, and pans it wherever the pointer goes.
 	zoom       float32
 	panX, panY float32
+	panning    bool
 	// attempt numbers the loads, so that one that finishes after the page
 	// moved to another asset is dropped.
 	attempt int
@@ -118,6 +120,7 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 	v.bm = nil
 	v.err = nil
 	v.zoom, v.panX, v.panY = 1, 0, 0
+	v.panning = false
 	// A video plays in the system's player, which reads it through the
 	// loopback server; another asset closes it.
 	p := v.photo()
@@ -445,9 +448,18 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 		}
 		return false
 	})
-	// A drag over the photo moves the zoomed one under the pointer.
+	// A drag over the photo moves the zoomed one under the pointer. One
+	// that began on the photo keeps panning wherever the pointer goes, the
+	// details panel's room and the window's edge included; one that began
+	// on the panel leaves the photo alone.
 	dx, dy, dragging := stage.Dragged()
-	if !isVideo && dragging && v.zoomFactor() > 1 && !overPanel() {
+	if stage.PressedInside() {
+		v.panning = !overPanel()
+	}
+	if !dragging {
+		v.panning = false
+	}
+	if !isVideo && dragging && v.zoomFactor() > 1 && v.panning {
 		v.panX += dx
 		v.panY += dy
 	}
@@ -493,7 +505,7 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 					a.viewerLiveMark(c)
 				}
 				if !livePlaying && (lay.maxX > 0 || lay.maxY > 0) {
-					if dragging {
+					if dragging && v.panning {
 						stage.Cursor(ui.CursorGrabbing)
 					} else {
 						stage.Cursor(ui.CursorGrab)
