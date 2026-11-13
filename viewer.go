@@ -537,8 +537,9 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 		a.holdLivePhoto(c, v, p, stage, photoStage)
 	}
 	// A double click on the photo zooms to twice the fit, and back to it.
-	// The buttons keep theirs, which step the zoom instead.
-	if !isVideo && !animated && stage.DoubleClicked() {
+	// The buttons keep theirs, which step the zoom instead, and a click on
+	// the details panel is the panel's alone.
+	if !isVideo && !animated && !overPanel() && stage.DoubleClicked() {
 		if px, py, ok := stage.PointerPosition(); ok {
 			if v.zoomFactor() > 1 {
 				a.resetViewerZoom()
