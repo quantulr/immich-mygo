@@ -189,10 +189,12 @@ type mainState struct {
 	albums    feed
 	// albumOpen is the album shown from the grid, and albumFeed the days
 	// it loads into. albumBack is what an album opened from the image
-	// page's details returns to instead of the grid.
-	albumOpen *album
-	albumFeed feed
-	albumBack *albumBackdrop
+	// page's details returns to instead of the grid. albumQuery narrows
+	// the grid to the albums whose names hold it.
+	albumOpen  *album
+	albumFeed  feed
+	albumBack  *albumBackdrop
+	albumQuery string
 	// viewer is the image page shown in place of the timeline, or nil.
 	viewer *viewer
 	// sidebarHidden hides the sidebar, which the card's header then offers
@@ -1227,7 +1229,7 @@ func (a *app) sectionBody(c *ui.Context) {
 			a.emptyState(c, albumsIcon, "还没有相册", "在 Immich 里创建相册后，它们会出现在这里。", "刷新", a.refreshSection)
 			return
 		}
-		a.albumGrid(c, f)
+		a.albumsPage(c, f)
 	case len(f.days) == 0:
 		title, detail := "还没有照片", "上传照片到 Immich 后，它们会出现在这里。"
 		if a.main.section == sectionFavorites {
@@ -1592,12 +1594,47 @@ func (a *app) loadDay(f *feed, i int) {
 	}()
 }
 
-// albumGrid shows the section's albums: a cover, a name and its count.
-// A click opens the album's days.
-func (a *app) albumGrid(c *ui.Context, f *feed) {
+// albumFilterW is how wide the field that filters the albums by name is.
+const albumFilterW = 260
+
+// albumsPage shows the grid of albums, under the field that narrows it to
+// the albums whose names hold what is typed.
+func (a *app) albumsPage(c *ui.Context, f *feed) {
 	t := c.Theme()
-	ui.GridView(c, &f.grid, len(f.albums), 168, 176, func(i int) {
-		al := f.albums[i]
+	q := strings.ToLower(strings.TrimSpace(a.main.albumQuery))
+	shown := f.albums
+	if q != "" {
+		shown = make([]*album, 0, len(f.albums))
+		for _, al := range f.albums {
+			if strings.Contains(strings.ToLower(al.Name), q) {
+				shown = append(shown, al)
+			}
+		}
+	}
+	ui.Column(c).Fill().Children(func() {
+		ui.Row(c).Height(28).Margin(12, 12, 0, 12).Children(func() {
+			ui.SearchField(c.Key("album-filter"), &a.main.albumQuery).
+				Width(albumFilterW).Radius(14).
+				Placeholder("按名称筛选相册").Label("按名称筛选相册")
+		})
+		if len(shown) == 0 {
+			ui.Column(c).Grow(1).Center().Gap(6).Padding(24).Children(func() {
+				ui.Text(c, "没有匹配的相册").FontSize(15).FontWeight(600)
+				ui.Text(c, "试试其他名称，或清除筛选。").FontSize(12.5).
+					TextColor(t.TextMuted).MaxWidth(400).TextAlign(ui.Center)
+			})
+			return
+		}
+		a.albumGrid(c, f, shown)
+	})
+}
+
+// albumGrid shows the albums of the grid: a cover, a name and its count.
+// A click opens the album's days.
+func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
+	t := c.Theme()
+	ui.GridView(c, &f.grid, len(albums), 168, 176, func(i int) {
+		al := albums[i]
 		cell := ui.Column(c).Fill().Gap(4).Label(al.Name).Cursor(ui.CursorPointer)
 		cell.Children(func() {
 			cover := ui.Box(c).Grow(1).MinHeight(0).Radius(10).Clip().Background(t.SurfaceHover)
