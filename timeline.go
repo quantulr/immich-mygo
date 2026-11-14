@@ -101,6 +101,8 @@ type album struct {
 	// Cover is the asset whose thumbnail stands for the album, or "".
 	Cover string
 	Bm    *ui.Bitmap
+	// menuOpen tells that the album's context menu shows.
+	menuOpen bool
 }
 
 // timelineSource is whose assets a timeline shows: the user's, their
