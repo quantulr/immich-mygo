@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -36,6 +37,9 @@ const (
 // checking it found, and the credentials they sign in with.
 type loginState struct {
 	stage loginStage
+	// dir is the way the flow last went: 1 forward, -1 back to a step
+	// already seen. The steps coming and going follow it.
+	dir int
 
 	serverURL string
 	checking  bool
@@ -56,20 +60,62 @@ type loginState struct {
 	storageErr string
 }
 
+// loginStepMotion is how one step of the login flow comes as another goes:
+// a quick slide with a little spring, as a page pushed onto a stack.
+var loginStepMotion = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.08}}
+
+// stageKey tells the steps of the flow apart as they come and go.
+func stageKey(s loginStage) string {
+	switch s {
+	case stageRestoring:
+		return "restoring"
+	case stageCredentials:
+		return "credentials"
+	case stageSignedIn:
+		return "signed-in"
+	default:
+		return "server"
+	}
+}
+
 func (l *loginState) view(c *ui.Context, a *app) {
 	t := c.Theme()
+	dir := float32(l.dir)
+	if dir == 0 {
+		dir = 1
+	}
+	// The step leaving goes the way the flow turned, and the one coming
+	// follows it: forward, the card pushes up; back, it comes down.
+	step := ui.ElementTransition{
+		Animation:    &loginStepMotion,
+		Enter:        &ui.Motion{Y: 8 * dir},
+		Exit:         &ui.Motion{Y: -8 * dir},
+		ExitDuration: 170 * time.Millisecond,
+	}
 	ui.Column(c).Fill().Center().Padding(24).DragWindow().Children(func() {
-		ui.Column(c).Width(400).Padding(28).Gap(18).Radius(10).
-			Background(t.Surface).Border(1, t.Border).Children(func() {
+		card := ui.Column(c.Key("login-card")).Width(400).Padding(28).Gap(18).Radius(10).
+			Background(t.Surface).Border(1, t.Border).Clip().
+			// The card is centered: as a step changes its height, the
+			// card's place moves with it, and the two go together.
+			ChildExit(ui.Motion{Y: -8 * dir}).
+			Transition(ui.ElementTransition{
+				Animation: &loginStepMotion,
+				Position:  true,
+				Height:    true,
+			})
+		card.Children(func() {
 			l.header(c)
-			switch l.stage {
-			case stageRestoring:
-				a.restoring(c)
-			case stageCredentials:
-				a.credentials(c)
-			default:
-				a.serverForm(c)
-			}
+			stage := ui.Column(c.Key("login-" + stageKey(l.stage))).Gap(18).Transition(step)
+			stage.Children(func() {
+				switch l.stage {
+				case stageRestoring:
+					a.restoring(c)
+				case stageCredentials:
+					a.credentials(c)
+				default:
+					a.serverForm(c)
+				}
+			})
 		})
 	})
 }
@@ -221,6 +267,7 @@ func (a *app) restoreSession() {
 			if l.stage != stageRestoring {
 				return
 			}
+			l.dir = 1
 			l.stage = stageCredentials
 			l.storageErr = "无法读取系统凭据：" + err.Error()
 		})
@@ -231,6 +278,7 @@ func (a *app) restoreSession() {
 			if l.stage != stageRestoring {
 				return
 			}
+			l.dir = 1
 			l.stage = stageCredentials
 		})
 		return
@@ -255,10 +303,12 @@ func (a *app) restoreSession() {
 			if err := sessions.clearToken(); err != nil {
 				log.Printf("clearing the expired token: %v", err)
 			}
+			l.dir = 1
 			l.stage = stageCredentials
 			l.loginErr = "登录已过期，请重新登录"
 		default:
 			// The token may be good, the server reachable later: keep it.
+			l.dir = 1
 			l.stage = stageCredentials
 			l.loginErr = "无法恢复登录：" + err.Error()
 		}
@@ -269,6 +319,7 @@ func (a *app) restoreSession() {
 // password instead.
 func (a *app) cancelRestore() {
 	l := &a.login
+	l.dir = 1
 	l.stage = stageCredentials
 	l.loginErr = ""
 }
@@ -325,6 +376,7 @@ func (a *app) connect() {
 			l.version = info.version
 			l.loginErr = ""
 			l.password = ""
+			l.dir = 1
 			l.stage = stageCredentials
 		})
 	}()
@@ -398,6 +450,7 @@ func (a *app) backToServer() {
 	l.signingIn = false
 	l.loginErr = ""
 	l.password = ""
+	l.dir = -1
 	l.stage = stageServer
 }
 
@@ -429,5 +482,6 @@ func (a *app) signOut() {
 		a.win.SetSize(480, 520)
 	}
 	l.user = nil
+	l.dir = -1
 	l.stage = stageCredentials
 }

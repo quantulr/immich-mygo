@@ -33,6 +33,10 @@ const (
 	livePressSlop  = 8
 )
 
+// arrowFadeMotion is how the arrows come fully out as the pointer enters the
+// stage, and settle faint again as it leaves.
+var arrowFadeMotion = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
+
 // viewer is the image page: one asset of a timeline shown large, which the
 // arrows beside it and the keyboard walk through, and which the wheel,
 // pinch and drag zoom and pan.
@@ -519,10 +523,23 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 			})
 		}
 		// The arrows keep to the stage's sides, clear of what it centers.
-		ui.Column(c).Absolute().Left(0).Top(0).Bottom(0).Width(72).Center().Children(func() {
+		// They come fully out as the pointer comes over the stage, the
+		// details panel and the photo counting, and rest faint enough to
+		// leave the photo alone, as Photos' do.
+		visible := float32(0.35)
+		if stage.Hovered() {
+			visible = 1
+		}
+		prev := ui.Column(c.Key("viewer-prev-zone")).Absolute().Left(0).Top(0).
+			Bottom(0).Width(72).Center()
+		prev.AnimatePose(ui.Pose{Fade: 1 - visible}, arrowFadeMotion)
+		prev.Children(func() {
 			a.viewerArrow(c, -1, backIcon)
 		})
-		ui.Column(c).Absolute().Right(panel).Top(0).Bottom(0).Width(72).Center().Children(func() {
+		next := ui.Column(c.Key("viewer-next-zone")).Absolute().Right(panel).Top(0).
+			Bottom(0).Width(72).Center()
+		next.AnimatePose(ui.Pose{Fade: 1 - visible}, arrowFadeMotion)
+		next.Children(func() {
 			a.viewerArrow(c, 1, forwardIcon)
 		})
 		if v.bm != nil && !isVideo && !livePlaying {

@@ -306,9 +306,9 @@ func (a *app) mainView(c *ui.Context) {
 				a.mainSidebar(c)
 			})
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Padding(8).DragWindow().Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Padding(8).DragWindow().Clip().Children(func() {
 			ui.Column(c).Grow(1).MinHeight(0).Radius(12).Background(cardFace(t)).
-				Border(1, t.Border).Clip().Children(func() {
+				Border(1, t.Border).Shadow(0, 5, 16, 0, cardShadow(t)).Clip().Children(func() {
 				a.cardHeader(c)
 				a.cardBody(c)
 			})
@@ -343,12 +343,29 @@ func cardFace(t *ui.Theme) ui.Color {
 	return t.Background
 }
 
+// cardShadow is the shadow the card casts into the window's margin: soft in
+// the light, deeper in the dark, where the card stands above a darker window.
+func cardShadow(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.RGBA(0, 0, 0, 0.45)
+	}
+	return ui.RGBA(0, 0, 0, 0.12)
+}
+
 // rowHover is what a sidebar row's fill becomes under the pointer.
 func rowHover(t *ui.Theme) ui.Color {
 	if t.Dark {
 		return ui.RGBA(255, 255, 255, 0.06)
 	}
 	return ui.RGBA(0, 0, 0, 0.045)
+}
+
+// rowPress is what a sidebar row's fill becomes while the pointer holds it.
+func rowPress(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return ui.RGBA(255, 255, 255, 0.10)
+	}
+	return ui.RGBA(0, 0, 0, 0.08)
 }
 
 // mainSidebar lists where the app goes, and who is signed in, in the
@@ -377,9 +394,11 @@ func (a *app) mainSidebar(c *ui.Context) {
 		})
 		a.iconButton(c, sidebarIcon, "隐藏边栏", a.toggleSidebar)
 	})
-	a.sideSection(c, sectionPhotos, photosIcon)
-	a.sideSection(c, sectionFavorites, favoritesIcon)
-	a.sideSection(c, sectionAlbums, albumsIcon)
+	ui.Column(c).Gap(2).Margin(8, 0, 0, 0).Children(func() {
+		a.sideSection(c, sectionPhotos, photosIcon)
+		a.sideSection(c, sectionFavorites, favoritesIcon)
+		a.sideSection(c, sectionAlbums, albumsIcon)
+	})
 	ui.Spacer(c)
 	if a.login.storageErr != "" {
 		ui.Text(c, a.login.storageErr).FontSize(11).TextColor(t.Warning).
@@ -396,6 +415,8 @@ func (a *app) sideSection(c *ui.Context, s section, icon *ui.SVG) {
 	switch {
 	case selected:
 		row.Background(cardFace(t)).Border(1, t.Border)
+	case row.Pressed():
+		row.Background(rowPress(t))
 	case row.Hovered():
 		row.Background(rowHover(t))
 	}
@@ -1459,6 +1480,14 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 	if d.loaded && j < len(d.photos) {
 		p = d.photos[j]
 	}
+	// A press shows at once, rather than when the viewer opens.
+	// PressedButton leaves the hover flag alone, which Pressed reads to
+	// light the row: over a grid, that would rebuild the page as the
+	// pointer crosses each tile.
+	pressed := false
+	if b, ok := tile.PressedButton(); ok && b == 0 && p != nil {
+		pressed = true
+	}
 	if p != nil {
 		label := fmt.Sprintf("照片 %d", j+1)
 		if p.Video {
@@ -1503,6 +1532,14 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 	}
 	if p != nil && p.Favorite && !f.source.favorites {
 		tile.Children(func() { a.favoriteBadge(c) })
+	}
+	if pressed {
+		// Last, so that the marks beside it keep their places, and out of
+		// the pointer's way, so that the tile keeps the click.
+		tile.Children(func() {
+			ui.Box(c).Absolute().Fill().IgnoreInput(true).
+				Background(ui.RGBA(0, 0, 0, 0.10))
+		})
 	}
 	if p != nil && tile.Clicked() {
 		a.openPhoto(f, day, j)
@@ -1630,12 +1667,16 @@ func (a *app) albumsPage(c *ui.Context, f *feed) {
 }
 
 // albumGrid shows the albums of the grid: a cover, a name and its count.
-// A click opens the album's days.
+// A click opens the album's days; a press dims its cover at once.
 func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
 	t := c.Theme()
 	ui.GridView(c, &f.grid, len(albums), 168, 176, func(i int) {
 		al := albums[i]
 		cell := ui.Column(c).Fill().Gap(4).Label(al.Name).Cursor(ui.CursorPointer)
+		pressed := false
+		if b, ok := cell.PressedButton(); ok && b == 0 {
+			pressed = true
+		}
 		cell.Children(func() {
 			cover := ui.Box(c).Grow(1).MinHeight(0).Radius(10).Clip().Background(t.SurfaceHover)
 			if al.Bm != nil {
@@ -1643,6 +1684,12 @@ func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
 			} else {
 				cover.Center().Children(func() {
 					ui.Icon(c, albumsIcon).Size(20, 20).TextColor(t.TextMuted)
+				})
+			}
+			if pressed {
+				cover.Children(func() {
+					ui.Box(c).Absolute().Fill().IgnoreInput(true).
+						Background(ui.RGBA(0, 0, 0, 0.10))
 				})
 			}
 			ui.Text(c, al.Name).FontSize(12.5).FontWeight(500).SingleLine().Ellipsis("…")
