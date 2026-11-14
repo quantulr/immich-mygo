@@ -1784,6 +1784,19 @@ func (a *app) albumContextMenu(c *ui.Context, target ui.Element, al *album) {
 		// Another album's menu opened since: this one closes.
 		al.menuOpen = false
 	}
+	if al.menuOpen {
+		// While the menu shows, a press anywhere else only closes it, as a
+		// menu of the platform's does: the shield, built before the panel
+		// in the overlay, takes that press, so nothing under the pointer
+		// is chosen, and the pointer's hover freezes with it.
+		ui.Overlay(c, func() {
+			shield := ui.Box(c).Absolute().Fill()
+			if shield.Pressed() {
+				al.menuOpen = false
+				a.main.albumMenu = ""
+			}
+		})
+	}
 	m := ui.ContextMenuBase(c, target, &al.menuOpen)
 	m.Popup(func(panel ui.Element) {
 		a.main.albumMenu = al.ID
