@@ -1931,9 +1931,14 @@ func (a *app) selectionBar(c *ui.Context) {
 		// fading either way. It comes in without a blur, as the albums'
 		// menus do: MyGo paints a blurred element into a layer of its own,
 		// where the glass would read an empty backdrop and show as an
-		// opaque pane until the blur ends.
+		// opaque pane until the blur ends. Only where the bar is animates:
+		// its size shows at once, as the count and the buttons' words
+		// change it. Animating the size lays the content out at each width
+		// on the way, and the count, a fraction short of its words while
+		// the box grows, wraps to two lines and back.
 		Transition(ui.ElementTransition{
 			Animation: &selectBarMotion,
+			Position:  true,
 			Enter:     &ui.Motion{Y: 20},
 			Exit:      &ui.Motion{Y: 20},
 		})
@@ -1942,7 +1947,7 @@ func (a *app) selectionBar(c *ui.Context) {
 			ui.Spinner(c).Size(14, 14).Label(s.action)
 		}
 		count := ui.Text(c, fmt.Sprintf("已选 %d 项", n)).FontSize(12.5).
-			FontWeight(600).Padding(0, 6)
+			FontWeight(600).Padding(0, 6).SingleLine()
 		if n > 0 {
 			count.TextColor(t.Accent)
 		} else {
@@ -1981,7 +1986,7 @@ func (a *app) selectionAction(c *ui.Context, icon *ui.SVG, label string, danger,
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(14, 14).TextColor(ink)
-		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ink)
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ink).SingleLine()
 	})
 	if b.Clicked() {
 		fn()
