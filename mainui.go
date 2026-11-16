@@ -377,7 +377,7 @@ func (a *app) mainView(c *ui.Context) {
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Padding(8).DragWindow().Clip().Children(func() {
 			ui.Column(c).Grow(1).MinHeight(0).Radius(12).Background(cardFace(t)).
-				Border(1, t.Border).Shadow(0, 5, 16, 0, cardShadow(t)).Clip().Children(func() {
+				Border(1, t.Border).Clip().Children(func() {
 				a.cardHeader(c)
 				a.cardBody(c)
 			})
@@ -410,15 +410,6 @@ func cardFace(t *ui.Theme) ui.Color {
 		return t.Surface
 	}
 	return t.Background
-}
-
-// cardShadow is the shadow the card casts into the window's margin: soft in
-// the light, deeper in the dark, where the card stands above a darker window.
-func cardShadow(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.RGBA(0, 0, 0, 0.45)
-	}
-	return ui.RGBA(0, 0, 0, 0.12)
 }
 
 // rowHover is what a sidebar row's fill becomes under the pointer.
