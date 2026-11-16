@@ -12,9 +12,10 @@ import (
 	"immich-mygo/immichapi"
 )
 
-// albumEditTimeout is how long a change to an album may wait: adding many
-// photos at once takes longer than a check.
-const albumEditTimeout = 30 * time.Second
+// bulkTimeout is how long a change to many assets may wait: adding them to
+// an album, marking them favorites, or moving them to the trash takes
+// longer than a check.
+const bulkTimeout = 30 * time.Second
 
 // renameAlbumOnServer gives the album id another name, through the
 // server.
@@ -66,49 +67,68 @@ func deleteAlbumOnServer(base, token, id string) error {
 	}
 }
 
+// albumAddResult is what adding assets to an album did: how many went in,
+// and how many the album held already.
+type albumAddResult struct {
+	Added      int
+	Duplicates int
+}
+
 // addAssetsToAlbum puts the assets of ids in the album id, through the
-// server, and returns how many it took: one the album held already fails
-// on its own, the others still go in.
-func addAssetsToAlbum(base, token, albumID string, ids []string) (int, error) {
+// server. One the album holds already is not a failure: it is counted
+// apart, while the others go in.
+func addAssetsToAlbum(base, token, albumID string, ids []string) (albumAddResult, error) {
 	album, err := uuid.Parse(albumID)
 	if err != nil {
-		return 0, errors.New("相册的编号无效，请刷新")
+		return albumAddResult{}, errors.New("相册的编号无效，请刷新")
 	}
-	assets := make([]uuid.UUID, 0, len(ids))
-	for _, raw := range ids {
-		id, err := uuid.Parse(raw)
-		if err != nil {
-			continue
-		}
-		assets = append(assets, id)
-	}
+	assets := assetIDs(ids)
 	if len(assets) == 0 {
-		return 0, errors.New("没有可添加的照片")
+		return albumAddResult{}, errors.New("没有可添加的照片")
 	}
-	client, err := immichClientTimeout(base, token, albumEditTimeout)
+	client, err := immichClientTimeout(base, token, bulkTimeout)
 	if err != nil {
-		return 0, err
+		return albumAddResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), albumEditTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), bulkTimeout)
 	defer cancel()
 	resp, err := client.AddAssetsToAlbumWithResponse(ctx, album,
 		immichapi.AddAssetsToAlbumJSONRequestBody{Ids: assets})
 	if err != nil {
-		return 0, requestError(err)
+		return albumAddResult{}, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到相册，请刷新"); err != nil {
-		return 0, err
+		return albumAddResult{}, err
 	}
-	added := 0
+	var res albumAddResult
 	if resp.JSON200 != nil {
 		for _, r := range *resp.JSON200 {
-			if r.Success {
-				added++
+			switch {
+			case r.Success:
+				res.Added++
+			case r.Error != nil && *r.Error == immichapi.BulkIdErrorReasonDuplicate:
+				res.Duplicates++
 			}
 		}
 	}
-	if added == 0 {
-		return 0, errors.New("相册没有接受这些照片")
+	if res.Added == 0 && res.Duplicates == 0 {
+		return res, errors.New("相册没有接受这些照片")
 	}
-	return added, nil
+	return res, nil
+}
+
+// albumAddNotice words what adding assets to an album did, the ones it held
+// already apart from the ones it refused.
+func albumAddNotice(name string, res albumAddResult, total int) string {
+	failed := total - res.Added - res.Duplicates
+	switch {
+	case failed > 0:
+		return fmt.Sprintf("已向「%s」添加 %d 项，%d 项未能添加", name, res.Added, failed)
+	case res.Added == 0:
+		return fmt.Sprintf("这些照片已在「%s」中", name)
+	case res.Duplicates > 0:
+		return fmt.Sprintf("已向「%s」添加 %d 项，%d 项已在相册中",
+			name, res.Added, res.Duplicates)
+	}
+	return fmt.Sprintf("已向「%s」添加 %d 项", name, res.Added)
 }

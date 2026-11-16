@@ -30,12 +30,19 @@ var searchMotion = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.Cubic
 // without overshooting.
 var albumMenuMotion = ui.Animation{Spring: ui.SpringOptions{Duration: 200 * time.Millisecond}}
 
-// albumPickPop is the spring of the mark that comes up on a chosen photo
-// of the picker: a tap confirms, so only a hint of bounce.
+// albumPickPop is the spring of the mark that comes up on a chosen photo,
+// in the picker and in the timeline's selection: a tap confirms, so only a
+// hint of bounce.
 var albumPickPop = ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.12}}
 
-// albumPickFade is how the veil over a chosen photo of the picker fades.
+// albumPickFade is how the veil over a chosen photo, in the picker or the
+// timeline's selection, fades.
 var albumPickFade = ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}
+
+// selectBarMotion is how the selection's bar comes up from the card's edge,
+// and goes back down: a spring short enough to answer the tap that opened
+// it, with a hint of bounce at the end.
+var selectBarMotion = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.08}}
 
 // photoMatch is the identity a photo's thumbnail shares with its image
 // page, which tells the frames that the two are one.
@@ -237,6 +244,29 @@ type albumAddState struct {
 	attempt int
 }
 
+// selectState is the timeline's choice of many assets at once: the ones
+// chosen, the timeline they belong to, and the request that takes them all.
+// albumPick shows the albums they can be added to, and trashAsk asks before
+// they go to the trash.
+type selectState struct {
+	on     bool
+	chosen ui.Selection[string]
+	// feed is the timeline the choice was made in; leaving it ends the
+	// choice.
+	feed *feed
+	// busy tells that a request is on its way, which action names for the
+	// bar. seq numbers the requests, so that one finishing after the
+	// choice ended still applies its change, without closing a newer one.
+	busy   bool
+	action string
+	seq    int
+	// albumPick shows the albums of the dialog that adds the chosen to one,
+	// which its list draws from albumPickList.
+	albumPick     bool
+	albumPickList ui.ListState
+	trashAsk      bool
+}
+
 // mainState is the main window: the section shown, and each section's
 // content, loaded once and kept.
 type mainState struct {
@@ -261,6 +291,9 @@ type mainState struct {
 	// one of them does.
 	albumAdd  albumAddState
 	albumMenu string
+	// selection is the timeline's choice of many assets at once, with the
+	// bar that acts on them.
+	selection selectState
 	// viewer is the image page shown in place of the timeline, or nil.
 	viewer *viewer
 	// sidebarHidden hides the sidebar, which the card's header then offers
@@ -313,6 +346,9 @@ const (
 	photoTileH = 128
 	photoMinW  = 148
 	photoGap   = 8
+	// selectionBarH is the height of the bar of the timeline's selection,
+	// which floats over the bottom of the card.
+	selectionBarH = 44
 )
 
 // The icons of the main window, on 16 as kero's, in the text's color.
@@ -334,6 +370,7 @@ var (
 	forwardIcon     = svgIcon(`<path d="M6.2 3.5L10.7 8l-4.5 4.5"/><path d="M10.5 8h-7"/>`)
 	chevronDownIcon = svgIcon(`<path d="M4.2 6.3L8 10l3.8-3.7"/>`)
 	checkIcon       = svgIcon(`<path d="M3.3 8.4l3.1 3.1 6.3-7"/>`)
+	selectIcon      = svgIcon(`<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><path d="M5.3 8.2l1.8 1.8 3.5-3.9"/>`)
 	copyIcon        = svgIcon(`<rect x="5.8" y="5.8" width="7.4" height="7.4" rx="1.3"/><path d="M4.6 10.2H4.1A1.5 1.5 0 0 1 2.6 8.7V4.1A1.5 1.5 0 0 1 4.1 2.6h4.6a1.5 1.5 0 0 1 1.5 1.5v.5"/>`)
 	minusIcon       = svgIcon(`<path d="M4 8h8"/>`)
 	plusIcon        = svgIcon(`<path d="M8 4v8"/><path d="M4 8h8"/>`)
@@ -380,6 +417,7 @@ func (a *app) mainView(c *ui.Context) {
 				Border(1, t.Border).Clip().Children(func() {
 				a.cardHeader(c)
 				a.cardBody(c)
+				a.selectBar(c)
 			})
 		})
 	})
@@ -537,12 +575,13 @@ func (a *app) sideUser(c *ui.Context) {
 	})
 }
 
-// cardHeader names the section shown, and offers to load it again. It is
-// the window's title bar too, and keeps room at its right for the window
-// controls over it. As the sidebar hides, the button that brings it back
-// comes at its left, and the title makes room. An album open from the grid
-// names itself here, with the way back to the grid, and the image page
-// names its day, with the way back to the timeline.
+// cardHeader names the section shown, and offers to load it again, and over
+// a timeline to choose its assets. It is the window's title bar too, and
+// keeps room at its right for the window controls over it. As the sidebar
+// hides, the button that brings it back comes at its left, and the title
+// makes room. An album open from the grid names itself here, with the way
+// back to the grid, and the image page names its day, with the way back to
+// the timeline.
 func (a *app) cardHeader(c *ui.Context) {
 	t := c.Theme()
 	p := a.main.sidebarProgress
@@ -602,6 +641,9 @@ func (a *app) cardHeader(c *ui.Context) {
 			a.favoriteButton(c, viewer)
 			a.detailsButton(c, viewer.showDetails)
 		} else {
+			if a.timelineShown() {
+				a.selectButton(c)
+			}
 			refresh := a.refreshSection
 			if a.main.results.open {
 				refresh = a.refreshSearch
@@ -650,6 +692,44 @@ func (a *app) iconButton(c *ui.Context, icon *ui.SVG, label string, fn func()) u
 		fn()
 	}
 	return b
+}
+
+// timelineShown tells that the card shows a timeline, whose assets the
+// selection chooses. While the selection is on, the header keeps the way
+// out of it, even over a timeline that emptied as it acted.
+func (a *app) timelineShown() bool {
+	if a.main.viewer != nil || a.main.results.open {
+		return false
+	}
+	if a.main.section == sectionAlbums && a.main.albumOpen == nil {
+		return false
+	}
+	f := a.main.current()
+	return a.main.selection.on || (f.loaded && len(f.days) > 0)
+}
+
+// selectButton is the header's way into the timeline's selection, and out
+// of it: once it is on, the button shows the accent of the choice and a
+// check.
+func (a *app) selectButton(c *ui.Context) {
+	t := c.Theme()
+	if !a.main.selection.on {
+		a.iconButton(c, selectIcon, "选择照片", a.beginSelect)
+		return
+	}
+	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label("完成选择").Tooltip("完成选择")
+	switch {
+	case b.Pressed():
+		b.Background(t.Accent.Alpha(0.26))
+	case b.Hovered():
+		b.Background(t.Accent.Alpha(0.2))
+	default:
+		b.Background(t.Accent.Alpha(0.14))
+	}
+	b.Children(func() { ui.Icon(c, checkIcon).Size(15, 15).TextColor(t.Accent) })
+	if b.Clicked() {
+		a.endSelect()
+	}
 }
 
 // windowControls are the window's minimize, maximize and close buttons,
@@ -1371,6 +1451,12 @@ func (a *app) timeline(c *ui.Context, f *feed) {
 		i, k := dayAt(row)
 		return timelineRowKey{day: f.days[i].key, row: k}
 	}
+	// The bar of the selection floats over the list's end: while it shows,
+	// the list keeps room beneath its last row to scroll clear of it.
+	bottom := float32(12)
+	if a.main.selection.on {
+		bottom += selectionBarH + 16
+	}
 	ui.List(c, &f.list, starts[len(starts)-1], func(row int) {
 		i, k := dayAt(row)
 		d := f.days[i]
@@ -1389,7 +1475,7 @@ func (a *app) timeline(c *ui.Context, f *feed) {
 				a.photoTile(c, f, i, d, j)
 			}
 		})
-	}).Grow(1).Padding(12)
+	}).Grow(1).Padding(12, 12, bottom, 12)
 	a.loadShownDays(f, starts)
 }
 
@@ -1532,14 +1618,17 @@ func (a *app) dayHeading(c *ui.Context, f *feed, i int, d *timelineDay) {
 }
 
 // photoTile is one photo of the timeline, its thumbnail once it loads, and
-// for a video how long it runs. A click opens it on the image page.
+// for a video how long it runs. A click opens it on the image page, or,
+// while the timeline chooses, takes it into the selection or out of it.
 func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) {
 	t := c.Theme()
+	s := &a.main.selection
 	tile := ui.Box(c).Height(photoTileH).Radius(8).Clip().Background(t.SurfaceHover)
 	var p *photo
 	if d.loaded && j < len(d.photos) {
 		p = d.photos[j]
 	}
+	chosen := p != nil && s.on && s.chosen.Has(p.ID)
 	// A press shows at once, rather than when the viewer opens.
 	// PressedButton leaves the hover flag alone, which Pressed reads to
 	// light the row: over a grid, that would rebuild the page as the
@@ -1553,7 +1642,15 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 		if p.Video {
 			label = fmt.Sprintf("视频 %d", j+1)
 		}
-		tile.Label(label).Tooltip("查看").Cursor(ui.CursorPointer)
+		if chosen {
+			label += "，已选中"
+		}
+		tile.Label(label).Cursor(ui.CursorPointer)
+		if s.on {
+			tile.Tooltip("选择")
+		} else {
+			tile.Tooltip("查看")
+		}
 		// Only what the timeline shows has a thumbnail, and the cache
 		// keeps what it shows lately.
 		switch {
@@ -1593,6 +1690,9 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 	if p != nil && p.Favorite && !f.source.favorites {
 		tile.Children(func() { a.favoriteBadge(c) })
 	}
+	if s.on && p != nil {
+		tile.Children(func() { a.photoSelectMark(c, chosen) })
+	}
 	if pressed {
 		// Last, so that the marks beside it keep their places, and out of
 		// the pointer's way, so that the tile keeps the click.
@@ -1602,8 +1702,48 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 		})
 	}
 	if p != nil && tile.Clicked() {
+		if s.on {
+			if chosen {
+				s.chosen.Remove(p.ID)
+			} else {
+				s.chosen.Add(p.ID)
+			}
+			return
+		}
 		a.openPhoto(f, day, j)
 	}
+}
+
+// photoSelectMark marks a tile of the timeline's selection: an empty circle
+// on every tile, and over the chosen ones a check that springs up, and a
+// veil that dims the photo.
+func (a *app) photoSelectMark(c *ui.Context, chosen bool) {
+	t := c.Theme()
+	ui.Box(c).Key("select-dot").Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
+		Background(ui.RGBA(0, 0, 0, 0.3)).Border(1, ui.RGBA(255, 255, 255, 0.85)).
+		IgnoreInput(true)
+	if !chosen {
+		return
+	}
+	veil := ui.Box(c).Key("select-veil").Absolute().Fill().IgnoreInput(true).
+		Background(ui.RGBA(0, 0, 0, 0.18))
+	veil.Transition(ui.ElementTransition{
+		Animation:    &albumPickFade,
+		ExitDuration: 90 * time.Millisecond,
+		Enter:        &ui.Motion{},
+		Exit:         &ui.Motion{},
+	})
+	mark := ui.Box(c).Key("select-check").Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
+		Background(t.Accent).Center().IgnoreInput(true)
+	mark.Transition(ui.ElementTransition{
+		Animation:    &albumPickPop,
+		ExitDuration: 90 * time.Millisecond,
+		Enter:        &ui.Motion{Scale: 0.4},
+		Exit:         &ui.Motion{Scale: 0.6},
+	})
+	mark.Children(func() {
+		ui.Icon(c, checkIcon).Size(11, 11).TextColor(t.AccentText)
+	})
 }
 
 // favoriteBadge marks a favorite's tile as one; the favorites page leaves
@@ -1633,6 +1773,452 @@ func (a *app) livePhotoBadge(c *ui.Context) {
 		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label("实况照片").Children(func() {
 		ui.Icon(c, livePhotoIcon).Size(13, 13).TextColor(ui.Hex("#ffffff"))
 	})
+}
+
+// beginSelect starts choosing the assets of the timeline shown.
+func (a *app) beginSelect() {
+	if !a.timelineShown() {
+		return
+	}
+	s := &a.main.selection
+	s.on = true
+	s.feed = a.main.current()
+	s.chosen.Clear()
+	s.busy, s.action = false, ""
+	s.albumPick, s.trashAsk = false, false
+}
+
+// endSelect leaves choosing, and takes the marks away. A request already on
+// its way goes on, and applies what it changes; it just no longer closes a
+// choice that began after it.
+func (a *app) endSelect() {
+	s := &a.main.selection
+	s.seq++
+	s.on, s.busy, s.action = false, false, ""
+	s.chosen.Clear()
+	s.feed = nil
+	s.albumPick, s.trashAsk = false, false
+}
+
+// chosenPhotos are the photos of the timeline that the selection holds.
+func (a *app) chosenPhotos() []*photo {
+	s := &a.main.selection
+	if s.feed == nil {
+		return nil
+	}
+	out := make([]*photo, 0, s.chosen.Len())
+	for _, d := range s.feed.days {
+		for _, p := range d.photos {
+			if s.chosen.Has(p.ID) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// allChosenFavorite tells that every chosen asset has the favorite mark,
+// which makes the bar's button take it away instead.
+func (a *app) allChosenFavorite() bool {
+	photos := a.chosenPhotos()
+	if len(photos) == 0 || len(photos) != a.main.selection.chosen.Len() {
+		return false
+	}
+	for _, p := range photos {
+		if !p.Favorite {
+			return false
+		}
+	}
+	return true
+}
+
+// chosenAssets are the IDs the selection holds, and the same as a set.
+func chosenAssets(s *selectState) ([]string, map[string]struct{}) {
+	ids := make([]string, 0, s.chosen.Len())
+	set := make(map[string]struct{}, s.chosen.Len())
+	for id := range s.chosen.All() {
+		ids = append(ids, id)
+		set[id] = struct{}{}
+	}
+	return ids, set
+}
+
+// dropPhotos takes the assets out of the loaded days of a feed, and the
+// days they leave empty.
+func dropPhotos(f *feed, ids map[string]struct{}) {
+	if f == nil {
+		return
+	}
+	days := f.days[:0]
+	for _, d := range f.days {
+		if d.loaded {
+			d.photos = slices.DeleteFunc(d.photos, func(p *photo) bool {
+				_, ok := ids[p.ID]
+				return ok
+			})
+			d.count = len(d.photos)
+			if len(d.photos) == 0 {
+				continue
+			}
+		}
+		days = append(days, d)
+	}
+	f.days = days
+}
+
+// dropPhotosEverywhere takes the assets out of every timeline loaded, so
+// that a section opened after the change does not show them.
+func (a *app) dropPhotosEverywhere(ids map[string]struct{}) {
+	dropPhotos(&a.main.photos, ids)
+	dropPhotos(&a.main.favorites, ids)
+	dropPhotos(&a.main.albumFeed, ids)
+	dropPhotos(&a.main.results.feed, ids)
+}
+
+// markFavorites sets the favorite mark on the assets of a selection in
+// every timeline loaded, which holds its own copy of them.
+func (a *app) markFavorites(ids map[string]struct{}, favorite bool) {
+	feeds := [...]*feed{
+		&a.main.photos, &a.main.favorites, &a.main.albumFeed, &a.main.results.feed,
+	}
+	for _, f := range feeds {
+		for _, d := range f.days {
+			for _, p := range d.photos {
+				if _, ok := ids[p.ID]; ok {
+					p.Favorite = favorite
+				}
+			}
+		}
+	}
+}
+
+// selectBar is the bar of the timeline's selection, floating over the
+// bottom of the card, and the dialogs its actions open. It is built at the
+// card's level, so that it stays over the list as the list scrolls.
+func (a *app) selectBar(c *ui.Context) {
+	if !a.main.selection.on {
+		return
+	}
+	// Escape leaves the selection, unless a dialog or a focused field
+	// handles the key first.
+	ui.Overlay(c, func() {
+		esc := ui.Box(c)
+		if esc.OverlayShortcut(0, ui.KeyEscape) {
+			a.endSelect()
+		}
+	})
+	a.selectionBar(c)
+	a.selectionDialogs(c)
+}
+
+// selectionBar draws the floating bar: how many assets are chosen, and the
+// actions that take them all, on Liquid Glass as the albums' menus.
+func (a *app) selectionBar(c *ui.Context) {
+	t := c.Theme()
+	s := &a.main.selection
+	n := s.chosen.Len()
+	// The glass lights its own rim but casts no shadow: over the photos,
+	// the shade gives it the depth it needs.
+	shade := ui.RGBA(0, 0, 0, 0.22)
+	if t.Dark {
+		shade = ui.RGBA(0, 0, 0, 0.5)
+	}
+	bar := ui.Row(c.Key("select-bar")).Absolute().Bottom(16).LeftPercent(50).
+		TranslatePercent(-50, 0).Height(selectionBarH).Padding(6, 8).Gap(2).
+		Radius(selectionBarH/2).AlignItems(ui.Center).Material(glass.Glass{}).
+		Shadow(0, 8, 24, 0, shade).
+		// It rises from the card's edge as it comes, and sinks as it goes,
+		// fading either way. It comes in without a blur, as the albums'
+		// menus do: MyGo paints a blurred element into a layer of its own,
+		// where the glass would read an empty backdrop and show as an
+		// opaque pane until the blur ends.
+		Transition(ui.ElementTransition{
+			Animation: &selectBarMotion,
+			Enter:     &ui.Motion{Y: 20},
+			Exit:      &ui.Motion{Y: 20},
+		})
+	bar.Children(func() {
+		if s.busy {
+			ui.Spinner(c).Size(14, 14).Label(s.action)
+		}
+		count := ui.Text(c, fmt.Sprintf("已选 %d 项", n)).FontSize(12.5).
+			FontWeight(600).Padding(0, 6)
+		if n > 0 {
+			count.TextColor(t.Accent)
+		} else {
+			count.TextColor(t.TextMuted)
+		}
+		ui.Box(c).Width(1).Height(18).Background(t.Text.Alpha(0.16))
+		disabled := n == 0 || s.busy
+		icon, label := favoritesIcon, "收藏"
+		if a.allChosenFavorite() {
+			icon, label = favoritesOnIcon, "取消收藏"
+		}
+		a.selectionAction(c, icon, label, false, disabled, a.setChosenFavorite)
+		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, a.openAlbumPick)
+		a.selectionAction(c, deleteIcon, "移到回收站", true, disabled, a.askTrashChosen)
+	})
+}
+
+// selectionAction is a button of the bar: its glyph and its words on the
+// glass, quiet until the pointer comes, and in the warning's color for the
+// one that removes.
+func (a *app) selectionAction(c *ui.Context, icon *ui.SVG, label string, danger, disabled bool, fn func()) {
+	t := c.Theme()
+	_, _, _, hover, press := glassControlFaces(t)
+	b := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(16).
+		Label(label).Tooltip(label).Disabled(disabled)
+	b.AlignItems(ui.Center)
+	switch {
+	case b.Pressed():
+		b.Background(press)
+	case b.Hovered():
+		b.Background(hover)
+	}
+	ink := t.Text.Alpha(0.86)
+	if danger {
+		ink = t.Danger
+	}
+	b.Children(func() {
+		ui.Icon(c, icon).Size(14, 14).TextColor(ink)
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ink)
+	})
+	if b.Clicked() {
+		fn()
+	}
+}
+
+// selectionDialogs shows what the bar's actions ask: the albums the chosen
+// assets can be added to, and the alert before they go to the trash.
+func (a *app) selectionDialogs(c *ui.Context) {
+	s := &a.main.selection
+	if s.trashAsk {
+		title := fmt.Sprintf("将 %d 项移到回收站？", s.chosen.Len())
+		if ui.AlertDialog(c, &s.trashAsk, title,
+			"这些照片会进入 Immich 的回收站，可以稍后在那里恢复。",
+			"取消", "移到回收站") == 1 {
+			a.trashChosen()
+		}
+	}
+	if s.albumPick {
+		a.selectionAlbumDialog(c)
+	}
+}
+
+// selectionAlbumDialog lists the albums the chosen assets can be added to.
+func (a *app) selectionAlbumDialog(c *ui.Context) {
+	s := &a.main.selection
+	f := &a.main.albums
+	t := c.Theme()
+	ui.Modal(c, &s.albumPick, func() {
+		winW, winH := c.Size()
+		// The dialog grows with the albums it lists, up to eight rows, so
+		// that a few do not sit in a tall empty panel.
+		rows := float32(min(max(len(f.albums), 3), 8))
+		height := min(max(96+rows*40, 240), 420)
+		height = min(height, winH-120)
+		ui.Column(c).Width(min(float32(360), winW-96)).Height(height).
+			Gap(10).Children(func() {
+			ui.Text(c, fmt.Sprintf("添加 %d 项到相册", s.chosen.Len())).
+				FontSize(15).FontWeight(600).SingleLine().Ellipsis("…")
+			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
+				switch {
+				case f.err != nil:
+					a.albumAddMessage(c, "无法加载相册："+f.err.Error(),
+						t.Danger, "重试", func() { a.loadAlbums(f) })
+				case !f.loaded:
+					ui.Column(c).Fill().Center().Gap(8).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Spinner(c).Label("正在加载相册")
+							ui.Text(c, "正在加载相册…").FontSize(12).TextColor(t.TextMuted)
+						})
+					})
+				case len(f.albums) == 0:
+					a.albumAddMessage(c, "还没有相册，先在 Immich 中创建一个。",
+						t.TextMuted, "", nil)
+				default:
+					a.selectionAlbumList(c, f)
+				}
+			})
+			ui.Row(c).Height(30).AlignItems(ui.Center).Children(func() {
+				ui.Spacer(c)
+				if ui.Button(c, "取消").Clicked() {
+					s.albumPick = false
+				}
+			})
+		})
+	})
+}
+
+// selectionAlbumList is the dialog's list of albums: a click adds the
+// chosen assets to the one clicked.
+func (a *app) selectionAlbumList(c *ui.Context, f *feed) {
+	t := c.Theme()
+	s := &a.main.selection
+	ui.List(c, &s.albumPickList, len(f.albums), func(i int) {
+		al := f.albums[i]
+		row := ui.Row(c).Height(40).Padding(0, 8).Gap(10).Radius(8).
+			AlignItems(ui.Center).Cursor(ui.CursorPointer).
+			Label("添加到「" + al.Name + "」")
+		pressed := false
+		if b, ok := row.PressedButton(); ok && b == 0 {
+			pressed = true
+		}
+		switch {
+		case pressed:
+			row.Background(t.SurfacePressed)
+		case row.Hovered():
+			row.Background(t.SurfaceHover)
+		}
+		row.Children(func() {
+			ui.Box(c).Size(26, 26).Radius(6).Background(t.SurfaceHover).Center().Children(func() {
+				ui.Icon(c, albumsIcon).Size(14, 14).TextColor(t.TextMuted)
+			})
+			ui.Text(c, al.Name).FontSize(13).SingleLine().Ellipsis("…").
+				Shrink(1).MinWidth(0)
+			ui.Spacer(c)
+			ui.Text(c, fmt.Sprintf("%d 项", al.Count)).FontSize(11.5).TextColor(t.TextMuted)
+		})
+		if row.Clicked() {
+			a.addChosenToAlbum(al)
+		}
+	}).Grow(1)
+}
+
+// setChosenFavorite marks the chosen assets as favorites, or takes the mark
+// away when all of them have it already, through the server.
+func (a *app) setChosenFavorite() {
+	s := &a.main.selection
+	if s.busy || s.chosen.Len() == 0 || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	favorite := !a.allChosenFavorite()
+	ids, set := chosenAssets(s)
+	s.seq++
+	seq := s.seq
+	s.busy = true
+	if favorite {
+		s.action = "正在收藏"
+	} else {
+		s.action = "正在取消收藏"
+	}
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		err := setAssetsFavorite(base, token, ids, favorite)
+		a.update(func() {
+			if s.seq == seq {
+				s.busy, s.action = false, ""
+			}
+			if err != nil {
+				if favorite {
+					a.notice = "收藏失败：" + err.Error()
+				} else {
+					a.notice = "取消收藏失败：" + err.Error()
+				}
+				return
+			}
+			a.markFavorites(set, favorite)
+			if !favorite {
+				// The favorites page no longer holds them.
+				dropPhotos(&a.main.favorites, set)
+			}
+			if favorite {
+				a.notice = fmt.Sprintf("已收藏 %d 项", len(ids))
+			} else {
+				a.notice = fmt.Sprintf("已取消收藏 %d 项", len(ids))
+			}
+			if s.seq == seq {
+				a.endSelect()
+			}
+		})
+	}()
+}
+
+// askTrashChosen asks before the chosen assets go to the trash.
+func (a *app) askTrashChosen() {
+	s := &a.main.selection
+	if s.busy || s.chosen.Len() == 0 {
+		return
+	}
+	s.trashAsk = true
+}
+
+// trashChosen moves the chosen assets to the server's trash, and takes them
+// out of the timeline.
+func (a *app) trashChosen() {
+	s := &a.main.selection
+	if s.busy || s.chosen.Len() == 0 || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	ids, set := chosenAssets(s)
+	s.seq++
+	seq := s.seq
+	s.busy, s.action = true, "正在移到回收站"
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		err := moveAssetsToTrash(base, token, ids)
+		a.update(func() {
+			if s.seq == seq {
+				s.busy, s.action = false, ""
+			}
+			if err != nil {
+				a.notice = "移到回收站失败：" + err.Error()
+				return
+			}
+			a.dropPhotosEverywhere(set)
+			a.notice = fmt.Sprintf("已将 %d 项移到回收站", len(ids))
+			if s.seq == seq {
+				a.endSelect()
+			}
+		})
+	}()
+}
+
+// openAlbumPick shows the albums the chosen assets can be added to,
+// loading them the first time.
+func (a *app) openAlbumPick() {
+	s := &a.main.selection
+	if s.busy || s.chosen.Len() == 0 {
+		return
+	}
+	s.albumPick = true
+	s.albumPickList = ui.ListState{}
+	if f := &a.main.albums; !f.loaded && !f.loading && f.err == nil {
+		a.loadAlbums(f)
+	}
+}
+
+// addChosenToAlbum adds the assets of the selection to the album clicked in
+// its dialog, through the server.
+func (a *app) addChosenToAlbum(al *album) {
+	s := &a.main.selection
+	if s.busy || s.chosen.Len() == 0 || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	ids, _ := chosenAssets(s)
+	name := al.Name
+	s.albumPick = false
+	s.seq++
+	seq := s.seq
+	s.busy, s.action = true, "正在添加到相册"
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		res, err := addAssetsToAlbum(base, token, al.ID, ids)
+		a.update(func() {
+			if s.seq == seq {
+				s.busy, s.action = false, ""
+			}
+			if err != nil {
+				a.notice = "添加到相册失败：" + err.Error()
+				return
+			}
+			a.notice = albumAddNotice(name, res, len(ids))
+			a.loadAlbums(&a.main.albums)
+			if s.seq == seq {
+				a.endSelect()
+			}
+		})
+	}()
 }
 
 // loadShownDays loads the days the timeline shows, and those just past its
@@ -2236,7 +2822,7 @@ func (a *app) commitAlbumAdd() {
 	id, name := s.album.ID, s.album.Name
 	s.busy, s.commitErr = true, ""
 	go func() {
-		added, err := addAssetsToAlbum(base, token, id, ids)
+		res, err := addAssetsToAlbum(base, token, id, ids)
 		a.update(func() {
 			s.busy = false
 			if err != nil {
@@ -2244,12 +2830,7 @@ func (a *app) commitAlbumAdd() {
 				return
 			}
 			s.open = false
-			if added < len(ids) {
-				a.notice = fmt.Sprintf("已向「%s」添加 %d 项，%d 项未能添加",
-					name, added, len(ids)-added)
-			} else {
-				a.notice = fmt.Sprintf("已向「%s」添加 %d 项", name, added)
-			}
+			a.notice = albumAddNotice(name, res, len(ids))
 			a.loadAlbums(&a.main.albums)
 		})
 	}()
@@ -2273,6 +2854,7 @@ func (a *app) openAlbum(al *album) {
 // closeAlbum leaves the open album for what opened it: the grid of albums,
 // or, for an album the image page's details opened, that page again.
 func (a *app) closeAlbum() {
+	a.endSelect()
 	if b := a.main.albumBack; b != nil {
 		a.main.albumBack = nil
 		a.restoreAlbumBack(b)
@@ -2324,6 +2906,7 @@ func (a *app) restoreAlbumBack(b *albumBackdrop) {
 // for the section shown again leaves the image page, or an open album for
 // the grid.
 func (a *app) selectSection(s section) {
+	a.endSelect()
 	if a.main.section == s {
 		if a.main.viewer != nil {
 			a.closeViewer()
@@ -2364,6 +2947,7 @@ func (a *app) selectSection(s section) {
 
 // refreshSection loads the section shown again.
 func (a *app) refreshSection() {
+	a.endSelect()
 	f := a.main.current()
 	if f.loading {
 		return
@@ -2396,6 +2980,7 @@ func (a *app) runSearch() {
 	if req.empty() {
 		return
 	}
+	a.endSelect()
 	a.closeViewer()
 	s.filtersOpen = false
 	s.filtersShown = true
