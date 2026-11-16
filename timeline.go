@@ -714,6 +714,74 @@ func setAssetFavorite(base, token, id string, favorite bool) (bool, error) {
 	return favorite, nil
 }
 
+// setAssetsFavorite marks the assets of ids as favorites, or takes the
+// mark away, in one request.
+func setAssetsFavorite(base, token string, ids []string, favorite bool) error {
+	assets := assetIDs(ids)
+	if len(assets) == 0 {
+		return errors.New("没有可用的照片")
+	}
+	client, err := immichClientTimeout(base, token, bulkTimeout)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bulkTimeout)
+	defer cancel()
+	resp, err := client.UpdateAssetsWithResponse(ctx,
+		immichapi.AssetBulkUpdateDto{Ids: assets, IsFavorite: &favorite})
+	if err != nil {
+		return requestError(err)
+	}
+	return bulkStatusErr(resp.StatusCode(), resp.Status())
+}
+
+// moveAssetsToTrash moves the assets of ids to the server's trash, where
+// they wait to be restored or removed for good.
+func moveAssetsToTrash(base, token string, ids []string) error {
+	assets := assetIDs(ids)
+	if len(assets) == 0 {
+		return errors.New("没有可用的照片")
+	}
+	client, err := immichClientTimeout(base, token, bulkTimeout)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bulkTimeout)
+	defer cancel()
+	resp, err := client.DeleteAssetsWithResponse(ctx,
+		immichapi.AssetBulkDeleteDto{Ids: assets})
+	if err != nil {
+		return requestError(err)
+	}
+	return bulkStatusErr(resp.StatusCode(), resp.Status())
+}
+
+// assetIDs are the IDs of ids that the server can take, as UUIDs.
+func assetIDs(ids []string) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, raw := range ids {
+		if id, err := uuid.Parse(raw); err == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// bulkStatusErr names the status of a change to many assets: one that
+// worked has no body to read, and a 404 means the assets are gone.
+func bulkStatusErr(code int, status string) error {
+	switch code {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return errSessionExpired
+	case http.StatusNotFound:
+		return errors.New("没有找到这些照片，可能已被删除")
+	default:
+		return fmt.Errorf("服务器返回了 %s", status)
+	}
+}
+
 // stringOf is the string an optional response field holds, or "".
 func stringOf(p *string) string {
 	if p == nil {
