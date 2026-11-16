@@ -1719,13 +1719,13 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 // veil that dims the photo.
 func (a *app) photoSelectMark(c *ui.Context, chosen bool) {
 	t := c.Theme()
-	ui.Box(c).Key("select-dot").Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
+	ui.Box(c.Key("select-dot")).Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
 		Background(ui.RGBA(0, 0, 0, 0.3)).Border(1, ui.RGBA(255, 255, 255, 0.85)).
 		IgnoreInput(true)
 	if !chosen {
 		return
 	}
-	veil := ui.Box(c).Key("select-veil").Absolute().Fill().IgnoreInput(true).
+	veil := ui.Box(c.Key("select-veil")).Absolute().Fill().IgnoreInput(true).
 		Background(ui.RGBA(0, 0, 0, 0.18))
 	veil.Transition(ui.ElementTransition{
 		Animation:    &albumPickFade,
@@ -1733,7 +1733,7 @@ func (a *app) photoSelectMark(c *ui.Context, chosen bool) {
 		Enter:        &ui.Motion{},
 		Exit:         &ui.Motion{},
 	})
-	mark := ui.Box(c).Key("select-check").Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
+	mark := ui.Box(c.Key("select-check")).Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
 		Background(t.Accent).Center().IgnoreInput(true)
 	mark.Transition(ui.ElementTransition{
 		Animation:    &albumPickPop,
@@ -2780,7 +2780,7 @@ func (a *app) albumAddTile(c *ui.Context, i int, p *photo) {
 	})
 	if chosen {
 		tile.Children(func() {
-			veil := ui.Box(c).Key("add-veil").Absolute().Fill().IgnoreInput(true).
+			veil := ui.Box(c.Key("add-veil")).Absolute().Fill().IgnoreInput(true).
 				Background(ui.RGBA(0, 0, 0, 0.18))
 			veil.Transition(ui.ElementTransition{
 				Animation:    &albumPickFade,
@@ -2788,7 +2788,7 @@ func (a *app) albumAddTile(c *ui.Context, i int, p *photo) {
 				Enter:        &ui.Motion{},
 				Exit:         &ui.Motion{},
 			})
-			mark := ui.Box(c).Key("add-mark").Absolute().Right(6).Top(6).Size(20, 20).Radius(10).
+			mark := ui.Box(c.Key("add-mark")).Absolute().Right(6).Top(6).Size(20, 20).Radius(10).
 				Background(t.Accent).Center().IgnoreInput(true)
 			mark.Transition(ui.ElementTransition{
 				Animation:    &albumPickPop,
