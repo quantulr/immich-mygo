@@ -999,7 +999,7 @@ func detailFacesOf(t *ui.Theme) detailFaces {
 // from the right edge as it shows and back out as it goes.
 func (a *app) viewerDetails(c *ui.Context, v *viewer) {
 	f := detailFacesOf(c.Theme())
-	ui.Box(c).Key("viewer-details").Absolute().
+	ui.Box(c.Key("viewer-details")).Absolute().
 		Right(detailsMargin).Top(detailsMargin).Bottom(detailsMargin).Width(detailsW).
 		Radius(16).
 		Material(f.pane).
