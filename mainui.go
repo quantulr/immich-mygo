@@ -1766,6 +1766,11 @@ func (a *app) timelineCols(c *ui.Context) int {
 func (a *app) dayHeading(c *ui.Context, f *feed, i int, d *timelineDay) {
 	t := c.Theme()
 	title, week := bucketTitle(d.key, time.Now())
+	if d.placeholder {
+		// The month has not split into its days yet: its heading names the
+		// month, not the first day of it.
+		title, week = bucketMonthTitle(d.bucket, time.Now()), ""
+	}
 	h := ui.Row(c).Height(40).AlignItems(ui.Center).Gap(8).Background(cardFace(t))
 	h.Children(func() {
 		ui.Text(c, title).FontSize(14).FontWeight(600)
@@ -2514,49 +2519,102 @@ func (a *app) loadShownDays(f *feed, starts []int) {
 	}
 }
 
-// loadDay loads one day of the timeline off the UI thread, publishing it
-// through app.update. A day that kept its photos loads again too, showing
-// them until the fresh ones come; its thumbnails load as the tiles show,
-// not with the day.
+// loadDay loads the bucket of the timeline a day, or the stand-in month of
+// its days, belongs to, off the UI thread, publishing it through app.update.
+// The days of one bucket load together, once: a stand-in month becomes its
+// days, and a kept day reloads with them. The thumbnails load as the tiles
+// show, not with the bucket.
 func (a *app) loadDay(f *feed, i int) {
 	if i < 0 || i >= len(f.days) || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
 	d := f.days[i]
-	if d.loading || d.err != nil || (d.loaded && !d.reload) {
+	if d.loading || d.err != nil || (d.loaded && !d.reload) || d.bucket == "" {
 		return
 	}
-	d.loading = true
-	d.reload = false
+	bucket := d.bucket
+	// Every day of the bucket shares the load: one of them on its way stops
+	// another from asking.
+	for _, g := range f.days {
+		if g.bucket == bucket && g.loading {
+			return
+		}
+	}
+	for _, g := range f.days {
+		if g.bucket == bucket {
+			g.loading, g.reload = true, false
+		}
+	}
 	attempt := f.attempt
 	base, token, src := a.login.serverURL, a.login.user.Token, f.source
 	go func() {
-		photos, err := fetchDayAssets(base, token, d.key, src)
+		days, err := fetchBucketDays(base, token, bucket, src)
 		a.update(func() {
 			if attempt != f.attempt {
 				return
 			}
-			d.loading = false
+			start, end := bucketRange(f.days, bucket)
 			if err != nil {
-				d.err = err
+				// The days of the bucket fail together: none of them asks
+				// again by itself, and a click on any heading retries.
+				for j := start; start >= 0 && j < end; j++ {
+					g := f.days[j]
+					g.loading, g.err = false, err
+				}
 				if errors.Is(err, errSessionExpired) {
 					f.err = err
 				}
 				return
 			}
-			d.loaded = true
-			d.count = len(photos)
-			d.photos = photos
-			a.carryThumbs(f, photos)
-			// A move of the image page into this day, waiting for it,
-			// enters it now.
-			if v := a.main.viewer; v != nil && v.feed == f && v.pendingKey == d.key {
+			if start < 0 {
+				// The bucket went as the load ran: no photo dropped while
+				// it came asks for it back.
+				return
+			}
+			for _, g := range days {
+				a.carryThumbs(f, g.photos)
+			}
+			out := make([]*timelineDay, 0, len(f.days)-(end-start)+len(days))
+			out = append(out, f.days[:start]...)
+			out = append(out, days...)
+			out = append(out, f.days[end:]...)
+			f.days = out
+			// A move of the image page into the bucket, waiting for it,
+			// enters its nearest day now.
+			if v := a.main.viewer; v != nil && v.feed == f && d.placeholder &&
+				v.pendingKey == d.key {
 				step := v.pendingDelta
 				v.pendingKey, v.pendingDelta = "", 0
-				a.viewerStepDay(f, i, step)
+				from := start
+				if step < 0 && len(days) > 0 {
+					from = start + len(days) - 1
+				}
+				a.viewerStepDay(f, from, step)
 			}
 		})
 	}()
+}
+
+// bucketRange is where the days of a bucket sit in the timeline, start to
+// end, the end not included; a bucket that holds none is -1, -1.
+func bucketRange(days []*timelineDay, bucket string) (int, int) {
+	start := -1
+	for i, d := range days {
+		if d.bucket != bucket {
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start < 0 {
+		return -1, -1
+	}
+	end := start
+	for end < len(days) && days[end].bucket == bucket {
+		end++
+	}
+	return start, end
 }
 
 // albumFilterW is how wide the field that filters the albums by name is.
@@ -3656,34 +3714,36 @@ func (a *app) carryThumbs(f *feed, photos []*photo) {
 }
 
 // mergeDays builds the days a fresh timeline shows from the buckets the
-// server returned, keeping the days loaded before: a day still there shows
-// its photos while it loads again, rather than emptying the timeline for
-// the length of the loads.
+// server returned, keeping the days loaded before: the days of a bucket
+// still there show their photos while it loads again, rather than emptying
+// the timeline for the length of the loads.
 func mergeDays(previous, buckets []*timelineDay) []*timelineDay {
 	if len(previous) == 0 {
 		return buckets
 	}
-	loaded := make(map[string]*timelineDay, len(previous))
+	loaded := make(map[string][]*timelineDay, len(previous))
 	for _, d := range previous {
-		if d.loaded {
-			loaded[d.key] = d
+		if d.loaded && d.bucket != "" {
+			loaded[d.bucket] = append(loaded[d.bucket], d)
 		}
 	}
 	days := make([]*timelineDay, 0, len(buckets))
-	for _, d := range buckets {
-		old := loaded[d.key]
-		if old == nil {
-			days = append(days, d)
+	for _, b := range buckets {
+		kept := loaded[b.bucket]
+		if len(kept) == 0 {
+			days = append(days, b)
 			continue
 		}
-		delete(loaded, d.key)
-		// The day keeps what it showed and loads again when it is shown.
-		// Its count waits for that load, so the heading and its photos stay
-		// in step. A load that was on its way is dropped by the new attempt.
-		old.loading = false
-		old.reload = true
-		old.err = nil
-		days = append(days, old)
+		delete(loaded, b.bucket)
+		// The days keep what they showed and their bucket loads again when
+		// one of them is shown. A load that was on its way is dropped by the
+		// new attempt.
+		for _, d := range kept {
+			d.loading = false
+			d.reload = true
+			d.err = nil
+			days = append(days, d)
+		}
 	}
 	return days
 }
