@@ -576,7 +576,11 @@ func (a *app) cardHeader(c *ui.Context) {
 		}
 		title := a.main.section.title()
 		var week, count string
+		pickerOpen := a.pickingForAlbum()
 		switch {
+		case pickerOpen:
+			a.iconButton(c, backIcon, "取消添加", a.cancelAlbumPick)
+			title = "选择照片"
 		case viewerOpen:
 			back := "返回时间线"
 			if viewer.feed == &a.main.results.feed {
@@ -601,10 +605,6 @@ func (a *app) cardHeader(c *ui.Context) {
 			if n := a.main.results.total; n > 0 {
 				count = fmt.Sprintf("%d 项", n)
 			}
-		case a.main.selection.on && a.main.selection.album != nil:
-			// The choice was opened from the album's menu: the header names
-			// the album its bar adds the chosen photos to.
-			title = "添加到「" + a.main.selection.album.Name + "」"
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(600).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
@@ -615,11 +615,13 @@ func (a *app) cardHeader(c *ui.Context) {
 			ui.Text(c, count).FontSize(11.5).TextColor(t.TextMuted)
 		}
 		ui.Spacer(c)
-		a.searchControl(c)
+		if !pickerOpen {
+			a.searchControl(c)
+		}
 		if viewerOpen {
 			a.favoriteButton(c, viewer)
 			a.detailsButton(c, viewer.showDetails)
-		} else {
+		} else if !pickerOpen {
 			if a.timelineShown() {
 				a.selectButton(c)
 			}
@@ -1337,6 +1339,10 @@ func (a *app) cardBody(c *ui.Context) {
 				a.searchPage(c)
 				return
 			}
+			if a.pickingForAlbum() {
+				a.albumPickPage(c)
+				return
+			}
 			a.sectionBody(c)
 		})
 	})
@@ -1379,6 +1385,50 @@ func (a *app) sectionBody(c *ui.Context) {
 	default:
 		a.timeline(c, f)
 	}
+}
+
+// pickingForAlbum tells that the card shows the page that chooses photos
+// for an album, in place of the section.
+func (a *app) pickingForAlbum() bool {
+	s := &a.main.selection
+	return s.on && s.album != nil
+}
+
+// cancelAlbumPick leaves the page choosing photos for an album, back to the
+// section it opened over.
+func (a *app) cancelAlbumPick() {
+	a.endSelect()
+}
+
+// albumPickPage shows the user's timeline to choose the photos an album
+// takes: the page stands in place of the section, which stays where it was.
+func (a *app) albumPickPage(c *ui.Context) {
+	f := &a.main.photos
+	switch {
+	case f.err != nil:
+		title, action, fn := "加载失败", "重试", a.refreshAlbumPick
+		if errors.Is(f.err, errSessionExpired) {
+			title, action, fn = "登录已过期", "重新登录", a.signOut
+		}
+		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
+	case !f.loaded && !f.loading, f.loaded && len(f.days) == 0:
+		a.emptyState(c, photosIcon, "还没有照片",
+			"上传照片到 Immich 后，它们会出现在这里。", "刷新", a.refreshAlbumPick)
+	case !f.loaded:
+		a.loadingState(c)
+	default:
+		a.timeline(c, f)
+	}
+}
+
+// refreshAlbumPick loads the timeline the page chooses photos from again.
+func (a *app) refreshAlbumPick() {
+	f := &a.main.photos
+	if f.loading {
+		return
+	}
+	f.err = nil
+	a.loadTimeline(f)
 }
 
 // loadingState shows that the section is on its way.
@@ -1935,22 +1985,31 @@ func (a *app) selectionBar(c *ui.Context) {
 			count.TextColor(t.TextMuted)
 		}
 		ui.Box(c).Width(1).Height(18).Background(t.Text.Alpha(0.16))
+		if s.album != nil {
+			// The page that chooses for an album acts on nothing but adding
+			// to it, which names the album.
+			a.selectionAction(c, addPhotosIcon, albumPickLabel(s.album.Name),
+				false, n == 0 || s.busy, func() { a.addChosenToAlbum(s.album) })
+			return
+		}
 		disabled := n == 0 || s.busy
 		icon, label := favoritesIcon, "收藏"
 		if a.allChosenFavorite() {
 			icon, label = favoritesOnIcon, "取消收藏"
 		}
 		a.selectionAction(c, icon, label, false, disabled, a.setChosenFavorite)
-		addToAlbum := a.openAlbumPick
-		if s.album != nil {
-			// The choice was opened for this album: the bar adds to it
-			// straight, without asking which.
-			al := s.album
-			addToAlbum = func() { a.addChosenToAlbum(al) }
-		}
-		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, addToAlbum)
+		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, a.openAlbumPick)
 		a.selectionAction(c, deleteIcon, "移到回收站", true, disabled, a.askTrashChosen)
 	})
+}
+
+// albumPickLabel words the add of the page that chooses photos for an
+// album: its name, short enough for the bar.
+func albumPickLabel(name string) string {
+	if r := []rune(name); len(r) > 12 {
+		name = string(r[:12]) + "…"
+	}
+	return "添加到「" + name + "」"
 }
 
 // selectionAction is a button of the bar: its glyph and its words on the
@@ -2557,20 +2616,21 @@ func (a *app) deleteAlbum(al *album) {
 	}()
 }
 
-// beginAlbumAdd opens the timeline with its selection on, to choose photos
-// already on the server for the album: what is chosen goes into it straight,
-// without the picker of albums.
+// beginAlbumAdd opens the page that chooses photos already on the server
+// for the album: the user's timeline, in place of the section, with its
+// choice on.
 func (a *app) beginAlbumAdd(al *album) {
 	al.menuOpen = false
 	a.main.albumMenu = ""
-	a.selectSection(sectionPhotos)
+	a.endSelect()
+	f := &a.main.photos
+	if !f.loaded && !f.loading && f.err == nil {
+		a.loadTimeline(f)
+	}
 	s := &a.main.selection
 	s.on = true
-	s.feed = &a.main.photos
+	s.feed = f
 	s.album = al
-	s.chosen.Clear()
-	s.busy, s.action = false, ""
-	s.albumPick, s.trashAsk = false, false
 }
 
 // dialogMessage shows what a dialog has to tell in place of its content,
