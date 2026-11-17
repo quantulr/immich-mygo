@@ -2278,6 +2278,13 @@ func (a *app) loadDay(f *feed, i int) {
 			d.loaded = true
 			d.count = len(photos)
 			d.photos = photos
+			// A move of the image page into this day, waiting for it,
+			// enters it now.
+			if v := a.main.viewer; v != nil && v.feed == f && v.pendingKey == d.key {
+				step := v.pendingDelta
+				v.pendingKey, v.pendingDelta = "", 0
+				a.viewerStepDay(f, i, step)
+			}
 		})
 	}()
 }

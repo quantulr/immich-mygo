@@ -65,6 +65,11 @@ type viewer struct {
 	// the list it replaced, which AutoFocus would take for an element
 	// already there.
 	focusStage bool
+	// pendingKey is the day past the page's edge a move waits to enter
+	// while it loads, and pendingDelta the way the move goes; both zero
+	// while no move waits.
+	pendingKey   string
+	pendingDelta int
 	// showDetails tells whether the details panel is out; details is what
 	// it shows once loaded, and detailsErr why it did not.
 	showDetails    bool
@@ -292,77 +297,146 @@ func (a *app) loadDetails(v *viewer) {
 	}()
 }
 
-// viewerSpot is a photo of the loaded timeline, as the page walks it.
-type viewerSpot struct {
-	dayKey string
-	id     string
-}
-
-// spots are the photos of the timeline that are loaded, newest first, as
-// the page walks them.
-func (v *viewer) spots() []viewerSpot {
+// viewerDay is the index of the day the page's photo belongs to, or -1.
+func (v *viewer) viewerDay() int {
 	if v.feed == nil {
-		return nil
+		return -1
 	}
-	var spots []viewerSpot
-	for _, d := range v.feed.days {
-		if !d.loaded {
-			continue
-		}
-		for _, p := range d.photos {
-			spots = append(spots, viewerSpot{dayKey: d.key, id: p.ID})
-		}
-	}
-	return spots
-}
-
-// at is where the photo shown sits among spots, or -1.
-func (v *viewer) at(spots []viewerSpot) int {
-	for i, s := range spots {
-		if s.id == v.id {
+	for i, d := range v.feed.days {
+		if d.key == v.dayKey {
 			return i
 		}
 	}
 	return -1
 }
 
-// viewerNeighbor is the photo delta away in the timeline, if there is one.
-func (a *app) viewerNeighbor(delta int) (viewerSpot, bool) {
-	v := a.main.viewer
-	if v == nil {
-		return viewerSpot{}, false
+// photoIndex is where the photo id sits among a day's photos, or -1.
+func photoIndex(d *timelineDay, id string) int {
+	for j, p := range d.photos {
+		if p.ID == id {
+			return j
+		}
 	}
-	spots := v.spots()
-	cur := v.at(spots)
-	if cur < 0 {
-		return viewerSpot{}, false
-	}
-	next := cur + delta
-	if next < 0 || next >= len(spots) {
-		return viewerSpot{}, false
-	}
-	return spots[next], true
+	return -1
 }
 
-// viewerMove walks the image page delta photos along the timeline.
+// viewerNeighbor tells whether a photo waits delta photos along the
+// timeline, loaded or not: the arrows dim at the timeline's ends.
+func (a *app) viewerNeighbor(delta int) bool {
+	v := a.main.viewer
+	if v == nil || v.feed == nil || delta == 0 {
+		return false
+	}
+	f := v.feed
+	i := v.viewerDay()
+	if i < 0 {
+		return false
+	}
+	if j := photoIndex(f.days[i], v.id); j >= 0 {
+		if next := j + delta; next >= 0 && next < len(f.days[i].photos) {
+			return true
+		}
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	for k := i + step; k >= 0 && k < len(f.days); k += step {
+		if f.days[k].count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// viewerMove walks the image page delta photos along the timeline. Past the
+// photos a day shows loaded, the page enters the day after it: one loaded
+// already shows its first or last photo, and one still to come does so when
+// it loads.
 func (a *app) viewerMove(delta int) {
-	s, ok := a.viewerNeighbor(delta)
-	if !ok {
+	v := a.main.viewer
+	if v == nil || v.feed == nil || delta == 0 {
 		return
 	}
-	v := a.main.viewer
-	a.showViewerPhoto(v.feed, s.dayKey, s.id)
+	f := v.feed
+	i := v.viewerDay()
+	if i < 0 {
+		return
+	}
+	d := f.days[i]
+	if j := photoIndex(d, v.id); j >= 0 {
+		if next := j + delta; next >= 0 && next < len(d.photos) {
+			v.pendingKey, v.pendingDelta = "", 0
+			a.showViewerPhoto(f, d.key, d.photos[next].ID)
+			return
+		}
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	a.viewerStepDay(f, i+step, step)
 }
 
-// viewerPosition is where the photo shown sits among the loaded ones, and
-// how many there are.
+// viewerStepDay enters the next day with photos from day from, walking the
+// way step: one loaded shows its first or last photo, one not loaded loads
+// first, and the page enters it when it comes. A day that failed loads
+// again, as a click on its heading asks it.
+func (a *app) viewerStepDay(f *feed, from, step int) {
+	v := a.main.viewer
+	if v == nil || v.feed != f || step == 0 {
+		return
+	}
+	v.pendingKey, v.pendingDelta = "", 0
+	for i := from; i >= 0 && i < len(f.days); i += step {
+		d := f.days[i]
+		if !d.loaded {
+			if d.count <= 0 {
+				continue
+			}
+			d.err = nil
+			v.pendingKey, v.pendingDelta = d.key, step
+			a.loadDay(f, i)
+			return
+		}
+		if len(d.photos) == 0 {
+			continue
+		}
+		j := 0
+		if step < 0 {
+			j = len(d.photos) - 1
+		}
+		a.showViewerPhoto(f, d.key, d.photos[j].ID)
+		return
+	}
+}
+
+// viewerPosition is where the photo shown sits among the timeline's assets,
+// and how many it holds: the days count as the server told them, the loaded
+// ones as they loaded.
 func (a *app) viewerPosition() (int, int) {
 	v := a.main.viewer
-	if v == nil {
+	if v == nil || v.feed == nil {
 		return 0, 0
 	}
-	spots := v.spots()
-	return v.at(spots) + 1, len(spots)
+	before, n, total := 0, 0, 0
+	found := false
+	for _, d := range v.feed.days {
+		total += d.count
+		if found {
+			continue
+		}
+		if d.loaded && d.key == v.dayKey {
+			if j := photoIndex(d, v.id); j >= 0 {
+				n = before + j + 1
+				found = true
+			}
+		}
+		if !found {
+			before += d.count
+		}
+	}
+	return n, total
 }
 
 // photo is the asset the page shows, or nil once the timeline reloads
@@ -857,7 +931,7 @@ func (a *app) viewerArrow(c *ui.Context, delta int, icon *ui.SVG) {
 	if delta < 0 {
 		label = "上一张"
 	}
-	_, enabled := a.viewerNeighbor(delta)
+	enabled := a.viewerNeighbor(delta)
 	b := ui.ButtonBase(c).Size(40, 40).Radius(20).Center().Label(label).Tooltip(label).
 		Background(ui.RGBA(255, 255, 255, 0.10)).KeepFocus()
 	fg := ui.RGBA(255, 255, 255, 0.92)
@@ -1400,7 +1474,7 @@ func (a *app) viewerCaption() (title, week string) {
 	return "", ""
 }
 
-// viewerCounter is how far along the loaded timeline the photo shown is.
+// viewerCounter is how far along the timeline the photo shown is.
 func (a *app) viewerCounter() string {
 	if n, total := a.viewerPosition(); n > 0 {
 		return fmt.Sprintf("%d / %d", n, total)
