@@ -274,10 +274,9 @@ type albumUpload struct {
 	scrollEnd bool
 	// adding tells that the files are in and the album is taking them.
 	adding bool
-	// summary words how the upload went, which the task list shows when it
-	// ends; summaryErr gives it the error's color, and summaryWarn the
-	// warning's, for files that were already in the trash.
-	summary     string
+	// summaryErr and summaryWarn mark how the last upload went, which the
+	// title bar's tasks button shows: the error's icon for a failure, and
+	// the warning's for files that were already in the trash.
 	summaryErr  bool
 	summaryWarn bool
 }
@@ -2826,12 +2825,8 @@ func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
 	t := c.Theme()
 	winW, winH := c.Size()
 	rows := float32(min(max(len(u.files), 3), 8))
-	extra := float32(0)
-	if !u.busy && u.summary != "" && !u.summaryWarn {
-		extra = 28
-	}
 	width := min(float32(400), winW-64)
-	height := min(max(120+rows*uploadRowH+extra, 280), 540)
+	height := min(max(120+rows*uploadRowH, 280), 540)
 	height = min(height, winH-140)
 	// The glass lights its own rim but casts no shadow: over the window,
 	// the shade gives it the depth it needs.
@@ -2868,11 +2863,10 @@ func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
 }
 
 // uploadTasksHeader tells what the tasks are doing: the upload's progress
-// while it runs, and how it went when it ends.
+// while it runs.
 func (a *app) uploadTasksHeader(c *ui.Context) {
 	t := c.Theme()
 	u := &a.main.upload
-	muted := t.Text.Alpha(0.65)
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "上传任务").FontSize(15).FontWeight(600)
@@ -2885,22 +2879,9 @@ func (a *app) uploadTasksHeader(c *ui.Context) {
 		case u.busy && u.adding:
 			ui.Progress(c, -1).Height(6).Background(t.Text.Alpha(0.14)).
 				Label("正在添加到相册")
-			ui.Text(c, "已上传，正在添加到「"+u.album+"」…").
-				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
 		case u.busy:
 			ui.Progress(c, uploadOverall(u.batchFiles())).Height(6).
 				Background(t.Text.Alpha(0.14)).Label("上传进度")
-			ui.Text(c, fmt.Sprintf("正在上传到「%s」 · 已处理 %d / %d 项",
-				u.album, u.done, u.total)).
-				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
-		case u.summary != "" && !u.summaryWarn:
-			// The warning says what the trashed rows already tell; the
-			// summary above them would only repeat it.
-			ink := t.Text.Alpha(0.7)
-			if u.summaryErr {
-				ink = t.Danger
-			}
-			ui.Text(c, u.summary).FontSize(11.5).TextColor(ink).MaxWidth(376)
 		}
 	})
 }
