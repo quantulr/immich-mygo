@@ -226,12 +226,44 @@ type albumDeleteState struct {
 	album *album
 }
 
+// uploadStatus is how one file of a local upload went.
+type uploadStatus uint8
+
+const (
+	uploadWaiting uploadStatus = iota
+	uploadSending
+	uploadDone
+	uploadFailed
+)
+
+// uploadFile is one file of a local upload: its name and size, how much of
+// it reached the server, and how that went.
+type uploadFile struct {
+	path   string
+	name   string
+	size   int64
+	sent   int64
+	status uploadStatus
+	err    string
+}
+
 // albumUpload is a local upload on its way into an album: the files the
-// user chose, and how many of them reached the server.
+// user chose, how far each came, and what the album's part is doing.
 type albumUpload struct {
+	open  bool
 	busy  bool
+	seq   int
+	album string
 	total int
 	done  int
+	files []uploadFile
+	list  ui.ListState
+	// adding tells that the files are in and the album is taking them.
+	adding bool
+	// summary words how the upload went, which the dialog shows when it
+	// ends; summaryErr gives it the warning's color.
+	summary    string
+	summaryErr bool
 }
 
 // selectState is the timeline's choice of many assets at once: the ones
@@ -282,8 +314,8 @@ type mainState struct {
 	albumDelete albumDeleteState
 	// albumMenu is the album whose context menu shows.
 	albumMenu string
-	// upload is a local upload on its way into an album, whose progress the
-	// albums page's header tells.
+	// upload is a local upload on its way into an album, whose files the
+	// dialog lists and whose progress the title bar tells.
 	upload albumUpload
 	// selection is the timeline's choice of many assets at once, with the
 	// bar that acts on them.
@@ -412,6 +444,7 @@ func (a *app) mainView(c *ui.Context) {
 				a.cardHeader(c)
 				a.cardBody(c)
 				a.selectBar(c)
+				a.uploadDialog(c)
 			})
 		})
 	})
@@ -624,10 +657,9 @@ func (a *app) cardHeader(c *ui.Context) {
 			if n := a.main.results.total; n > 0 {
 				count = fmt.Sprintf("%d 项", n)
 			}
-		case a.main.upload.busy && a.main.upload.total > 0 &&
-			a.main.section == sectionAlbums:
-			count = fmt.Sprintf("正在上传 %d/%d", a.main.upload.done, a.main.upload.total)
 		}
+		uploading := a.main.upload.busy && a.main.upload.total > 0 &&
+			!viewerOpen && !resultsOpen && !pickerOpen
 		ui.Text(c, title).FontSize(15).FontWeight(600).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		if week != "" {
@@ -635,6 +667,9 @@ func (a *app) cardHeader(c *ui.Context) {
 		}
 		if count != "" {
 			ui.Text(c, count).FontSize(11.5).TextColor(t.TextMuted)
+		}
+		if uploading {
+			a.uploadStatusButton(c)
 		}
 		if a.refreshing() {
 			// The page loads: the body keeps what it showed or shows
@@ -668,6 +703,31 @@ func (a *app) refreshing() bool {
 		return false
 	default:
 		return a.main.current().loading
+	}
+}
+
+// uploadStatusButton tells in the title bar that files are on their way to
+// an album, and opens their list when clicked.
+func (a *app) uploadStatusButton(c *ui.Context) {
+	t := c.Theme()
+	u := &a.main.upload
+	b := ui.ButtonBase(c).Height(22).Padding(0, 6).Gap(6).Radius(6).
+		Label(fmt.Sprintf("正在上传 %d/%d，查看上传进度", u.done, u.total)).
+		Tooltip("查看上传进度")
+	b.AlignItems(ui.Center)
+	switch {
+	case b.Pressed():
+		b.Background(t.SurfacePressed)
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	b.Children(func() {
+		ui.Spinner(c).Size(11, 11).Label("正在上传")
+		ui.Text(c, fmt.Sprintf("正在上传 %d/%d", u.done, u.total)).
+			FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+	})
+	if b.Clicked() {
+		u.open = true
 	}
 }
 
@@ -2708,6 +2768,202 @@ func (a *app) dialogMessage(c *ui.Context, msg string, ink ui.Color, action stri
 			ui.Button(c, action).OnClick(fn)
 		}
 	})
+}
+
+// uploadRowH is how tall one file of the upload dialog is.
+const uploadRowH = 52
+
+// uploadDialog shows the files of a local upload, each with how far it
+// came, while the upload runs and after it ends. It can be dismissed while
+// the upload continues; the title bar's upload status opens it again.
+func (a *app) uploadDialog(c *ui.Context) {
+	u := &a.main.upload
+	if len(u.files) == 0 {
+		return
+	}
+	ui.Modal(c, &u.open, func() {
+		winW, winH := c.Size()
+		rows := float32(min(max(len(u.files), 3), 8))
+		extra := float32(0)
+		if !u.busy && u.summary != "" {
+			extra = 30
+		}
+		height := min(max(140+rows*uploadRowH+extra, 300), 580)
+		height = min(height, winH-120)
+		ui.Column(c).Width(min(float32(520), winW-96)).Height(height).
+			Gap(10).Children(func() {
+			a.uploadDialogHeader(c)
+			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
+				a.uploadFileList(c)
+			})
+			a.uploadDialogFooter(c)
+		})
+	})
+}
+
+// uploadDialogHeader names the album and tells how far the upload came:
+// while it runs, the progress of the files as a whole, and when it ends,
+// how it went.
+func (a *app) uploadDialogHeader(c *ui.Context) {
+	t := c.Theme()
+	u := &a.main.upload
+	ui.Column(c).Gap(6).Children(func() {
+		title := "正在上传到「" + u.album + "」"
+		if !u.busy {
+			title = "上传结果"
+			if !u.summaryErr {
+				title = "上传完成"
+			}
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, title).FontSize(15).FontWeight(600).SingleLine().
+				Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Spacer(c)
+			if u.busy {
+				ui.Spinner(c).Size(14, 14).Label("正在上传")
+			}
+		})
+		switch {
+		case u.busy && u.adding:
+			ui.Progress(c, -1).Height(6).Label("正在添加到相册")
+			ui.Text(c, "正在添加到相册…").FontSize(11.5).TextColor(t.TextMuted)
+		case u.busy:
+			ui.Progress(c, uploadOverall(u.files)).Height(6).Label("上传进度")
+			ui.Text(c, fmt.Sprintf("已处理 %d / %d 项", u.done, u.total)).
+				FontSize(11.5).TextColor(t.TextMuted)
+		case u.summary != "":
+			ink := t.TextMuted
+			if u.summaryErr {
+				ink = t.Danger
+			}
+			ui.Text(c, u.summary).FontSize(11.5).TextColor(ink).MaxWidth(440)
+		}
+	})
+}
+
+// uploadFileList lists the files of the upload, each row telling its own
+// progress.
+func (a *app) uploadFileList(c *ui.Context) {
+	u := &a.main.upload
+	ui.List(c, &u.list, len(u.files), func(i int) {
+		a.uploadFileRow(c, &u.files[i])
+	})
+}
+
+// uploadFileRow shows one file: its name, how far it came, and, for one
+// that failed, why.
+func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
+	t := c.Theme()
+	status, ink := uploadFileStatus(t, f)
+	row := ui.Row(c).Height(uploadRowH).Padding(0, 6).Gap(10).
+		AlignItems(ui.Center).Label(f.name + "，" + status)
+	if f.err != "" {
+		row.Tooltip(f.err)
+	}
+	row.Children(func() {
+		ui.Box(c).Size(28, 28).Shrink(0).Radius(7).
+			Background(t.SurfaceHover).Center().Children(func() {
+			ui.Icon(c, uploadIcon).Size(14, 14).TextColor(t.TextMuted)
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, f.name).FontSize(12.5).SingleLine().Ellipsis("…").
+					Shrink(1).MinWidth(0)
+				ui.Spacer(c)
+				ui.Text(c, status).FontSize(11.5).TextColor(ink).
+					Width(46).TextAlign(ui.End).SingleLine()
+			})
+			if f.status == uploadFailed {
+				msg := f.err
+				if msg == "" {
+					msg = "上传失败"
+				}
+				ui.Text(c, msg).FontSize(11).TextColor(t.Danger).
+					SingleLine().Ellipsis("…")
+				return
+			}
+			barInk := t.Accent
+			if f.status == uploadWaiting {
+				barInk = t.TextMuted
+			}
+			ui.Progress(c, uploadFileFraction(f)).Height(4).TextColor(barInk).
+				Label(f.name + " 上传进度")
+		})
+	})
+}
+
+// uploadDialogFooter lets the upload go on without the dialog, or closes
+// it when the upload is done.
+func (a *app) uploadDialogFooter(c *ui.Context) {
+	t := c.Theme()
+	u := &a.main.upload
+	ui.Row(c).Height(30).AlignItems(ui.Center).Gap(8).Children(func() {
+		if u.busy {
+			ui.Text(c, "上传会继续，可以隐藏此窗口。").
+				FontSize(11).TextColor(t.TextMuted).SingleLine().
+				Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Spacer(c)
+			if ui.Button(c, "隐藏").Clicked() {
+				u.open = false
+			}
+			return
+		}
+		ui.Spacer(c)
+		if ui.PrimaryButton(c, "完成").Clicked() {
+			u.open = false
+		}
+	})
+}
+
+// uploadFileStatus words how one file of the upload went, and the color
+// its words take.
+func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
+	switch f.status {
+	case uploadSending:
+		if f.size > 0 {
+			pct := int(min(float64(f.sent)*100/float64(f.size), 100))
+			return fmt.Sprintf("%d%%", pct), t.Accent
+		}
+		return "上传中", t.Accent
+	case uploadDone:
+		return "已上传", t.TextMuted
+	case uploadFailed:
+		return "失败", t.Danger
+	default:
+		return "等待", t.TextMuted
+	}
+}
+
+// uploadFileFraction is how much of one file reached the server, from 0 to
+// 1.
+func uploadFileFraction(f *uploadFile) float64 {
+	switch f.status {
+	case uploadDone:
+		return 1
+	case uploadSending, uploadFailed:
+		if f.size > 0 {
+			return min(max(float64(f.sent)/float64(f.size), 0), 1)
+		}
+	}
+	return 0
+}
+
+// uploadOverall is how much of all the files reached the server, from 0 to
+// 1. A file that failed counts as done, as nothing more of it will come.
+func uploadOverall(files []uploadFile) float64 {
+	if len(files) == 0 {
+		return 0
+	}
+	var done float64
+	for i := range files {
+		switch files[i].status {
+		case uploadDone, uploadFailed:
+			done++
+		case uploadSending:
+			done += uploadFileFraction(&files[i])
+		}
+	}
+	return done / float64(len(files))
 }
 
 // openAlbum shows an album's days in place of the grid. The album last

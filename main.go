@@ -47,6 +47,9 @@ type app struct {
 	// socket follows the server's changes, so that what the window shows
 	// keeps up with the account used elsewhere.
 	socket socketState
+	// uploadSeq numbers the local uploads, so that one finishing after a
+	// sign-out or another upload is not taken for the new one's.
+	uploadSeq int
 	// preferences are the interface's choices that outlast a run.
 	preferences preferences
 	// notice is what the view tells as a toast on its next build, as the
