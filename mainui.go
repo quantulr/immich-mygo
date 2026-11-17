@@ -2824,7 +2824,7 @@ func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
 	winW, winH := c.Size()
 	rows := float32(min(max(len(u.files), 3), 8))
 	extra := float32(0)
-	if !u.busy && u.summary != "" {
+	if !u.busy && u.summary != "" && !u.summaryWarn {
 		extra = 28
 	}
 	width := min(float32(400), winW-64)
@@ -2878,13 +2878,12 @@ func (a *app) uploadTasksHeader(c *ui.Context) {
 			ui.Text(c, fmt.Sprintf("正在上传到「%s」 · 已处理 %d / %d 项",
 				u.album, u.done, u.total)).
 				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
-		case u.summary != "":
+		case u.summary != "" && !u.summaryWarn:
+			// The warning says what the trashed rows already tell; the
+			// summary above them would only repeat it.
 			ink := t.Text.Alpha(0.7)
-			switch {
-			case u.summaryErr:
+			if u.summaryErr {
 				ink = t.Danger
-			case u.summaryWarn:
-				ink = t.Warning
 			}
 			ui.Text(c, u.summary).FontSize(11.5).TextColor(ink).MaxWidth(376)
 		}
