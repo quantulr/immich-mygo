@@ -248,8 +248,10 @@ type uploadFile struct {
 }
 
 // albumUpload is a local upload on its way into an album: the files the
-// user chose, how far each came, and what the album's part is doing.
+// user chose, how far each came, and what the album's part is doing. Its
+// files are the upload tasks the title bar counts and lists.
 type albumUpload struct {
+	// open tells that the task list shows over the window.
 	open  bool
 	busy  bool
 	seq   int
@@ -315,7 +317,8 @@ type mainState struct {
 	// albumMenu is the album whose context menu shows.
 	albumMenu string
 	// upload is a local upload on its way into an album, whose files the
-	// dialog lists and whose progress the title bar tells.
+	// task list floats over the window while the title bar's button shows
+	// or hides it.
 	upload albumUpload
 	// selection is the timeline's choice of many assets at once, with the
 	// bar that acts on them.
@@ -444,7 +447,6 @@ func (a *app) mainView(c *ui.Context) {
 				a.cardHeader(c)
 				a.cardBody(c)
 				a.selectBar(c)
-				a.uploadDialog(c)
 			})
 		})
 	})
@@ -619,6 +621,7 @@ func (a *app) cardHeader(c *ui.Context) {
 	album := a.main.albumOpen
 	albumOpen := !viewerOpen && !resultsOpen && a.main.section == sectionAlbums && album != nil
 	h := ui.Row(c).Height(headerH).Shrink(0).Padding(0, 12, 0, pad).Gap(8).AlignItems(ui.Center).DragWindow()
+	var taskAnchor ui.Element
 	h.Children(func() {
 		if p < 0.5 {
 			ui.Row(c).Absolute().Left(6).Top(0).Bottom(0).AlignItems(ui.Center).
@@ -658,8 +661,6 @@ func (a *app) cardHeader(c *ui.Context) {
 				count = fmt.Sprintf("%d 项", n)
 			}
 		}
-		uploading := a.main.upload.busy && a.main.upload.total > 0 &&
-			!viewerOpen && !resultsOpen && !pickerOpen
 		ui.Text(c, title).FontSize(15).FontWeight(600).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		if week != "" {
@@ -668,8 +669,8 @@ func (a *app) cardHeader(c *ui.Context) {
 		if count != "" {
 			ui.Text(c, count).FontSize(11.5).TextColor(t.TextMuted)
 		}
-		if uploading {
-			a.uploadStatusButton(c)
+		if len(a.main.upload.files) > 0 {
+			taskAnchor = a.uploadStatusButton(c)
 		}
 		if a.refreshing() {
 			// The page loads: the body keeps what it showed or shows
@@ -691,6 +692,9 @@ func (a *app) cardHeader(c *ui.Context) {
 			ui.Box(c).Width(controlsW + 6)
 		}
 	})
+	// The task list floats over the window, below the button that shows
+	// and hides it.
+	a.uploadTasks(c, taskAnchor)
 }
 
 // refreshing tells that the page the title bar names is loading: its old
@@ -706,29 +710,49 @@ func (a *app) refreshing() bool {
 	}
 }
 
-// uploadStatusButton tells in the title bar that files are on their way to
-// an album, and opens their list when clicked.
-func (a *app) uploadStatusButton(c *ui.Context) {
+// uploadStatusButton is the title bar's way into the upload tasks: it
+// counts the files and tells while they are on their way, and shows or
+// hides their list. It exists only while there are tasks.
+func (a *app) uploadStatusButton(c *ui.Context) ui.Element {
 	t := c.Theme()
 	u := &a.main.upload
-	b := ui.ButtonBase(c).Height(22).Padding(0, 6).Gap(6).Radius(6).
-		Label(fmt.Sprintf("正在上传 %d/%d，查看上传进度", u.done, u.total)).
-		Tooltip("查看上传进度")
+	tip := "显示任务列表"
+	if u.open {
+		tip = "隐藏任务列表"
+	}
+	words := fmt.Sprintf("上传任务 %d", len(u.files))
+	switch {
+	case u.adding:
+		words = "正在添加到相册"
+	case u.busy:
+		words = fmt.Sprintf("正在上传 %d/%d", u.done, u.total)
+	}
+	b := ui.ButtonBase(c.Key("upload-tasks-button")).Height(22).
+		Padding(0, 6).Gap(6).Radius(6).Label(words + "，" + tip).Tooltip(tip)
 	b.AlignItems(ui.Center)
 	switch {
 	case b.Pressed():
 		b.Background(t.SurfacePressed)
+	case u.open:
+		b.Background(t.SurfaceHover)
 	case b.Hovered():
 		b.Background(t.SurfaceHover)
 	}
 	b.Children(func() {
-		ui.Spinner(c).Size(11, 11).Label("正在上传")
-		ui.Text(c, fmt.Sprintf("正在上传 %d/%d", u.done, u.total)).
-			FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+		switch {
+		case u.busy:
+			ui.Spinner(c).Size(11, 11).Label("正在上传")
+		case u.summaryErr:
+			ui.Icon(c, errorIcon).Size(12, 12).TextColor(t.Danger)
+		default:
+			ui.Icon(c, uploadIcon).Size(12, 12).TextColor(t.TextMuted)
+		}
+		ui.Text(c, words).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 	})
 	if b.Clicked() {
-		u.open = true
+		u.open = !u.open
 	}
+	return b
 }
 
 // albumCount is how many assets the open album holds: what the grid knew
@@ -2770,54 +2794,59 @@ func (a *app) dialogMessage(c *ui.Context, msg string, ink ui.Color, action stri
 	})
 }
 
-// uploadRowH is how tall one file of the upload dialog is.
+// uploadRowH is how tall one file of the upload tasks is.
 const uploadRowH = 52
 
-// uploadDialog shows the files of a local upload, each with how far it
-// came, while the upload runs and after it ends. It can be dismissed while
-// the upload continues; the title bar's upload status opens it again.
-func (a *app) uploadDialog(c *ui.Context) {
+// uploadTasks floats the files of a local upload over the window: each
+// one's state, how far the upload came, and how it ended. The panel stays
+// while the rest of the window is used; the title bar's upload tasks
+// button shows and hides it, and clearing the tasks removes both.
+func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
 	u := &a.main.upload
-	if len(u.files) == 0 {
+	if !u.open || len(u.files) == 0 || !anchor.Valid() {
 		return
 	}
-	ui.Modal(c, &u.open, func() {
-		winW, winH := c.Size()
-		rows := float32(min(max(len(u.files), 3), 8))
-		extra := float32(0)
-		if !u.busy && u.summary != "" {
-			extra = 30
-		}
-		height := min(max(140+rows*uploadRowH+extra, 300), 580)
-		height = min(height, winH-120)
-		ui.Column(c).Width(min(float32(520), winW-96)).Height(height).
-			Gap(10).Children(func() {
-			a.uploadDialogHeader(c)
+	t := c.Theme()
+	winW, winH := c.Size()
+	rows := float32(min(max(len(u.files), 3), 8))
+	extra := float32(0)
+	if !u.busy && u.summary != "" {
+		extra = 28
+	}
+	width := min(float32(400), winW-64)
+	height := min(max(120+rows*uploadRowH+extra, 280), 540)
+	height = min(height, winH-140)
+	// The glass lights its own rim but casts no shadow: over the window,
+	// the shade gives it the depth it needs.
+	shade := ui.RGBA(0, 0, 0, 0.22)
+	if t.Dark {
+		shade = ui.RGBA(0, 0, 0, 0.5)
+	}
+	ui.Overlay(c, func() {
+		panel := ui.Column(c.Key("upload-tasks")).Width(width).Height(height).
+			Padding(12).Gap(10).Radius(16).Material(glass.Glass{}).
+			Shadow(0, 10, 30, 0, shade).
+			AttachTo(anchor, ui.AnchorBottomLeft, ui.AnchorTopLeft).
+			Margin(6, 0, 0, 0).AttachEdgeMargin(12)
+		panel.Children(func() {
+			a.uploadTasksHeader(c)
 			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 				a.uploadFileList(c)
 			})
-			a.uploadDialogFooter(c)
+			a.uploadTasksFooter(c)
 		})
 	})
 }
 
-// uploadDialogHeader names the album and tells how far the upload came:
-// while it runs, the progress of the files as a whole, and when it ends,
-// how it went.
-func (a *app) uploadDialogHeader(c *ui.Context) {
+// uploadTasksHeader tells what the tasks are doing: the upload's progress
+// while it runs, and how it went when it ends.
+func (a *app) uploadTasksHeader(c *ui.Context) {
 	t := c.Theme()
 	u := &a.main.upload
+	muted := t.Text.Alpha(0.65)
 	ui.Column(c).Gap(6).Children(func() {
-		title := "正在上传到「" + u.album + "」"
-		if !u.busy {
-			title = "上传结果"
-			if !u.summaryErr {
-				title = "上传完成"
-			}
-		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(15).FontWeight(600).SingleLine().
-				Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, "上传任务").FontSize(15).FontWeight(600)
 			ui.Spacer(c)
 			if u.busy {
 				ui.Spinner(c).Size(14, 14).Label("正在上传")
@@ -2825,18 +2854,22 @@ func (a *app) uploadDialogHeader(c *ui.Context) {
 		})
 		switch {
 		case u.busy && u.adding:
-			ui.Progress(c, -1).Height(6).Label("正在添加到相册")
-			ui.Text(c, "正在添加到相册…").FontSize(11.5).TextColor(t.TextMuted)
+			ui.Progress(c, -1).Height(6).Background(t.Text.Alpha(0.14)).
+				Label("正在添加到相册")
+			ui.Text(c, "已上传，正在添加到「"+u.album+"」…").
+				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
 		case u.busy:
-			ui.Progress(c, uploadOverall(u.files)).Height(6).Label("上传进度")
-			ui.Text(c, fmt.Sprintf("已处理 %d / %d 项", u.done, u.total)).
-				FontSize(11.5).TextColor(t.TextMuted)
+			ui.Progress(c, uploadOverall(u.files)).Height(6).
+				Background(t.Text.Alpha(0.14)).Label("上传进度")
+			ui.Text(c, fmt.Sprintf("正在上传到「%s」 · 已处理 %d / %d 项",
+				u.album, u.done, u.total)).
+				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
 		case u.summary != "":
-			ink := t.TextMuted
+			ink := t.Text.Alpha(0.7)
 			if u.summaryErr {
 				ink = t.Danger
 			}
-			ui.Text(c, u.summary).FontSize(11.5).TextColor(ink).MaxWidth(440)
+			ui.Text(c, u.summary).FontSize(11.5).TextColor(ink).MaxWidth(376)
 		}
 	})
 }
@@ -2845,7 +2878,7 @@ func (a *app) uploadDialogHeader(c *ui.Context) {
 // progress.
 func (a *app) uploadFileList(c *ui.Context) {
 	u := &a.main.upload
-	ui.List(c, &u.list, len(u.files), func(i int) {
+	ui.List(c.Key("upload-tasks-list"), &u.list, len(u.files), func(i int) {
 		a.uploadFileRow(c, &u.files[i])
 	})
 }
@@ -2854,17 +2887,19 @@ func (a *app) uploadFileList(c *ui.Context) {
 // that failed, why.
 func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 	t := c.Theme()
+	well, _, _, _, _ := glassControlFaces(t)
 	status, ink := uploadFileStatus(t, f)
-	row := ui.Row(c).Height(uploadRowH).Padding(0, 6).Gap(10).
+	row := ui.Row(c).Height(uploadRowH).Gap(10).
 		AlignItems(ui.Center).Label(f.name + "，" + status)
 	if f.err != "" {
 		row.Tooltip(f.err)
 	}
 	row.Children(func() {
-		ui.Box(c).Size(28, 28).Shrink(0).Radius(7).
-			Background(t.SurfaceHover).Center().Children(func() {
-			ui.Icon(c, uploadIcon).Size(14, 14).TextColor(t.TextMuted)
-		})
+		ui.Box(c).Size(28, 28).Shrink(0).Radius(7).Background(well).Center().
+			Children(func() {
+				ui.Icon(c, uploadIcon).Size(14, 14).
+					TextColor(t.Text.Alpha(0.55))
+			})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, f.name).FontSize(12.5).SingleLine().Ellipsis("…").
@@ -2884,35 +2919,63 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 			}
 			barInk := t.Accent
 			if f.status == uploadWaiting {
-				barInk = t.TextMuted
+				barInk = t.Text.Alpha(0.35)
 			}
-			ui.Progress(c, uploadFileFraction(f)).Height(4).TextColor(barInk).
+			ui.Progress(c, uploadFileFraction(f)).Height(4).
+				Background(t.Text.Alpha(0.12)).TextColor(barInk).
 				Label(f.name + " 上传进度")
 		})
 	})
 }
 
-// uploadDialogFooter lets the upload go on without the dialog, or closes
-// it when the upload is done.
-func (a *app) uploadDialogFooter(c *ui.Context) {
+// uploadTasksFooter lets the upload go on without the task list, and
+// empties the list once it ends.
+func (a *app) uploadTasksFooter(c *ui.Context) {
 	t := c.Theme()
 	u := &a.main.upload
-	ui.Row(c).Height(30).AlignItems(ui.Center).Gap(8).Children(func() {
+	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(6).Children(func() {
 		if u.busy {
-			ui.Text(c, "上传会继续，可以隐藏此窗口。").
-				FontSize(11).TextColor(t.TextMuted).SingleLine().
+			ui.Text(c, "上传会继续，可以隐藏任务列表。").
+				FontSize(11).TextColor(t.Text.Alpha(0.6)).SingleLine().
 				Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Spacer(c)
-			if ui.Button(c, "隐藏").Clicked() {
-				u.open = false
-			}
+			a.uploadTasksButton(c, "隐藏", func() { u.open = false })
 			return
 		}
 		ui.Spacer(c)
-		if ui.PrimaryButton(c, "完成").Clicked() {
-			u.open = false
-		}
+		a.uploadTasksButton(c, "清空", a.clearUploadTasks)
+		a.uploadTasksButton(c, "隐藏", func() { u.open = false })
 	})
+}
+
+// uploadTasksButton is a quiet button of the task list, on its glass.
+func (a *app) uploadTasksButton(c *ui.Context, label string, fn func()) {
+	t := c.Theme()
+	_, _, _, hover, press := glassControlFaces(t)
+	b := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(8).Label(label)
+	switch {
+	case b.Pressed():
+		b.Background(press)
+	case b.Hovered():
+		b.Background(hover)
+	}
+	b.Children(func() {
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).
+			TextColor(t.Text.Alpha(0.9)).SingleLine()
+	})
+	if b.Clicked() {
+		fn()
+	}
+}
+
+// clearUploadTasks empties the upload task list, which takes the title
+// bar's button away with it.
+func (a *app) clearUploadTasks() {
+	u := &a.main.upload
+	if u.busy {
+		return
+	}
+	a.main.upload = albumUpload{seq: u.seq}
 }
 
 // uploadFileStatus words how one file of the upload went, and the color
@@ -2926,11 +2989,11 @@ func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
 		}
 		return "上传中", t.Accent
 	case uploadDone:
-		return "已上传", t.TextMuted
+		return "已上传", t.Text.Alpha(0.65)
 	case uploadFailed:
 		return "失败", t.Danger
 	default:
-		return "等待", t.TextMuted
+		return "等待", t.Text.Alpha(0.65)
 	}
 }
 
