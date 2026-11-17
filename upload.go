@@ -20,7 +20,7 @@ import (
 const uploadTimeout = 30 * time.Minute
 
 // beginAlbumUpload asks for files on disk, uploads them to the server, and
-// adds what went up to the album. The dialog of the files shows each one's
+// adds what went up to the album. The task list shows each file's
 // progress; the uploads run off the UI thread and publish through app.update.
 func (a *app) beginAlbumUpload(al *album) {
 	u := &a.main.upload
