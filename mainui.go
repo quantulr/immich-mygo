@@ -109,8 +109,12 @@ type feed struct {
 	// stale tells that the server told of changes since this feed loaded,
 	// which showing it loads again.
 	stale bool
-	grid  ui.GridState
-	list  ui.ListState
+	// carried are the photos whose thumbnails the feed showed before it
+	// loaded again, by asset ID, whose pixels the fresh days take instead
+	// of loading them anew.
+	carried map[string]*photo
+	grid    ui.GridState
+	list    ui.ListState
 }
 
 // searchWidth is how wide the search field opens, and the panel of filter
@@ -719,7 +723,7 @@ func (a *app) selectButton(c *ui.Context) {
 	}
 	b.Children(func() { ui.Icon(c, checkIcon).Size(15, 15).TextColor(t.Accent) })
 	if b.Clicked() {
-		a.endSelect()
+		a.endSelectShown()
 	}
 }
 
@@ -852,7 +856,7 @@ func (a *app) searchControl(c *ui.Context) {
 		if !s.albumsTried {
 			s.albumsTried = true
 			// The picker shares the albums of the grid, covers and all.
-			if f := &a.main.albums; !f.loaded && !f.loading {
+			if f := &a.main.albums; (!f.loaded || f.stale) && !f.loading {
 				a.loadAlbums(f)
 			}
 		}
@@ -1407,7 +1411,7 @@ func (a *app) pickingForAlbum() bool {
 // cancelAlbumPick leaves the page choosing photos for an album, back to the
 // section it opened over.
 func (a *app) cancelAlbumPick() {
-	a.endSelect()
+	a.endSelectShown()
 }
 
 // albumPickPage shows the user's timeline to choose the photos an album
@@ -1841,6 +1845,13 @@ func (a *app) endSelect() {
 	s.albumPick, s.trashAsk = false, false
 }
 
+// endSelectShown leaves choosing, and loads the section again if the server
+// told of changes while the choice kept it from loading.
+func (a *app) endSelectShown() {
+	a.endSelect()
+	a.reloadShown()
+}
+
 // chosenPhotos are the photos of the timeline that the selection holds.
 func (a *app) chosenPhotos() []*photo {
 	s := &a.main.selection
@@ -1945,7 +1956,7 @@ func (a *app) selectBar(c *ui.Context) {
 	ui.Overlay(c, func() {
 		esc := ui.Box(c)
 		if esc.OverlayShortcut(0, ui.KeyEscape) {
-			a.endSelect()
+			a.endSelectShown()
 		}
 	})
 	a.selectionBar(c)
@@ -2165,6 +2176,7 @@ func (a *app) setChosenFavorite() {
 		s.action = "正在取消收藏"
 	}
 	base, token := a.login.serverURL, a.login.user.Token
+	a.expectFavoriteEcho(ids, favorite)
 	go func() {
 		err := setAssetsFavorite(base, token, ids, favorite)
 		a.update(func() {
@@ -2190,7 +2202,7 @@ func (a *app) setChosenFavorite() {
 				a.notice = fmt.Sprintf("已取消收藏 %d 项", len(ids))
 			}
 			if s.seq == seq {
-				a.endSelect()
+				a.endSelectShown()
 			}
 		})
 	}()
@@ -2230,7 +2242,7 @@ func (a *app) trashChosen() {
 			a.dropPhotosEverywhere(set)
 			a.notice = fmt.Sprintf("已将 %d 项移到回收站", len(ids))
 			if s.seq == seq {
-				a.endSelect()
+				a.endSelectShown()
 			}
 		})
 	}()
@@ -2245,7 +2257,7 @@ func (a *app) openAlbumPick() {
 	}
 	s.albumPick = true
 	s.albumPickList = ui.ListState{}
-	if f := &a.main.albums; !f.loaded && !f.loading && f.err == nil {
+	if f := &a.main.albums; (!f.loaded || f.stale) && !f.loading && f.err == nil {
 		a.loadAlbums(f)
 	}
 }
@@ -2264,6 +2276,7 @@ func (a *app) addChosenToAlbum(al *album) {
 	seq := s.seq
 	s.busy, s.action = true, "正在添加到相册"
 	base, token := a.login.serverURL, a.login.user.Token
+	a.expectAlbumEcho(al.ID)
 	go func() {
 		res, err := addAssetsToAlbum(base, token, al.ID, ids)
 		a.update(func() {
@@ -2271,11 +2284,12 @@ func (a *app) addChosenToAlbum(al *album) {
 				s.busy, s.action = false, ""
 			}
 			if err != nil {
+				a.forgetAlbumEcho(al.ID)
 				a.notice = "添加到相册失败：" + err.Error()
 				return
 			}
 			a.notice = albumAddNotice(name, res, len(ids))
-			a.loadAlbums(&a.main.albums)
+			a.refreshAlbums()
 			if s.seq == seq {
 				// The assets are in the album: show it.
 				a.revealAlbum(al)
@@ -2336,6 +2350,7 @@ func (a *app) loadDay(f *feed, i int) {
 			d.loaded = true
 			d.count = len(photos)
 			d.photos = photos
+			a.carryThumbs(f, photos)
 			// A move of the image page into this day, waiting for it,
 			// enters it now.
 			if v := a.main.viewer; v != nil && v.feed == f && v.pendingKey == d.key {
@@ -2581,6 +2596,7 @@ func (a *app) saveAlbumRename() {
 	r.seq++
 	seq := r.seq
 	r.busy, r.err = true, ""
+	a.expectAlbumEcho(id)
 	go func() {
 		err := renameAlbumOnServer(base, token, id, name)
 		a.update(func() {
@@ -2590,6 +2606,7 @@ func (a *app) saveAlbumRename() {
 			}
 			r.busy = false
 			if err != nil {
+				a.forgetAlbumEcho(id)
 				r.err = err.Error()
 				return
 			}
@@ -2597,6 +2614,11 @@ func (a *app) saveAlbumRename() {
 				if al.ID == id {
 					al.Name = name
 				}
+			}
+			if f := &a.main.albums; f.loading {
+				// A load on its way may have read the old name: load
+				// again when it ends.
+				f.stale = true
 			}
 			r.album, r.open = nil, false
 			a.notice = "已重命名相册"
@@ -2620,6 +2642,11 @@ func (a *app) deleteAlbum(al *album) {
 			}
 			f := &a.main.albums
 			f.albums = slices.DeleteFunc(f.albums, func(x *album) bool { return x.ID == id })
+			if f.loading {
+				// A load on its way may have read the album still there:
+				// load again when it ends.
+				f.stale = true
+			}
 			if a.main.albumOpen != nil && a.main.albumOpen.ID == id {
 				a.main.albumOpen = nil
 			}
@@ -2673,7 +2700,14 @@ func (a *app) openAlbum(al *album) {
 	// The loads of the last album go on numbering, so that one finishing
 	// late is not taken for the new album's.
 	attempt := f.attempt
-	*f = feed{source: timelineSource{album: al.ID}, attempt: attempt}
+	var carried map[string]*photo
+	if f.source.album == al.ID {
+		// The same album loads again: its photos keep the thumbnails they
+		// showed, which the fresh days take instead of loading them anew.
+		a.keepThumbs(f)
+		carried = f.carried
+	}
+	*f = feed{source: timelineSource{album: al.ID}, attempt: attempt, carried: carried}
 	a.loadTimeline(f)
 }
 
@@ -2685,7 +2719,10 @@ func (a *app) revealAlbum(al *album) {
 	f := &a.main.albumFeed
 	if f.source.album == al.ID {
 		attempt := f.attempt
-		*f = feed{source: timelineSource{album: al.ID}, attempt: attempt}
+		// The photos that stay keep the thumbnails they showed.
+		a.keepThumbs(f)
+		carried := f.carried
+		*f = feed{source: timelineSource{album: al.ID}, attempt: attempt, carried: carried}
 	}
 	a.openAlbum(al)
 }
@@ -2700,6 +2737,7 @@ func (a *app) closeAlbum() {
 		return
 	}
 	a.main.albumOpen = nil
+	a.reloadShown()
 }
 
 // restoreAlbumBack shows the image page an album was opened from, with the
@@ -3029,6 +3067,17 @@ func (a *app) loadAvatar() {
 	}()
 }
 
+// refreshAlbums loads the album list, or asks the load on its way to load
+// again when it ends: the answer may have been read before the change.
+func (a *app) refreshAlbums() {
+	f := &a.main.albums
+	if f.loading {
+		f.stale = true
+		return
+	}
+	a.loadAlbums(f)
+}
+
 // loadAlbums loads the albums of the grid off the UI thread, publishing
 // them through app.update, and their covers after them.
 func (a *app) loadAlbums(f *feed) {
@@ -3043,13 +3092,18 @@ func (a *app) loadAlbums(f *feed) {
 	base, token := a.login.serverURL, a.login.user.Token
 	go func() {
 		albums, err := fetchAlbums(base, token)
+		// The covers load only for an answer that still shows: a change
+		// told of while the fetch ran asks for another load instead.
+		covers := make(chan bool, 1)
 		a.update(func() {
 			if attempt != f.attempt {
+				covers <- false
 				return
 			}
 			f.loading = false
 			if err != nil {
 				f.err = err
+				covers <- false
 				return
 			}
 			// The albums that stay keep the covers they showed; only the
@@ -3079,12 +3133,58 @@ func (a *app) loadAlbums(f *feed) {
 					}
 				}
 			}
+			if f.stale {
+				// A change came while this load ran: load again, and let
+				// the covers wait for that answer.
+				a.loadAlbums(f)
+				covers <- false
+				return
+			}
+			covers <- true
 		})
-		if err != nil {
+		if <-covers {
+			a.loadAlbumCovers(f, attempt, base, token, albums)
+		}
+	}()
+}
+
+// keepThumbs remembers the thumbnails a feed shows, so that the days that
+// replace them keep the pixels they already hold.
+func (a *app) keepThumbs(f *feed) {
+	// Thumbnails the cache let go need no carrying.
+	for id, p := range f.carried {
+		if p.Bm == nil {
+			delete(f.carried, id)
+		}
+	}
+	for _, d := range f.days {
+		for _, p := range d.photos {
+			if p.Bm == nil {
+				continue
+			}
+			if f.carried == nil {
+				f.carried = make(map[string]*photo)
+			}
+			f.carried[p.ID] = p
+		}
+	}
+}
+
+// carryThumbs gives the photos the thumbnails an earlier load of the same
+// assets holds, so that a reload does not fetch the pixels again.
+func (a *app) carryThumbs(f *feed, photos []*photo) {
+	for _, p := range photos {
+		if len(f.carried) == 0 {
 			return
 		}
-		a.loadAlbumCovers(f, attempt, base, token, albums)
-	}()
+		if p.Bm != nil {
+			continue
+		}
+		if old := f.carried[p.ID]; old != nil {
+			a.thumbs.adopt(old, p)
+			delete(f.carried, p.ID)
+		}
+	}
 }
 
 // loadTimeline loads a timeline off the UI thread, the user's photos,
@@ -3109,6 +3209,14 @@ func (a *app) loadTimeline(f *feed) {
 			f.loading = false
 			if err != nil {
 				f.err = err
+				return
+			}
+			a.keepThumbs(f)
+			if f.stale {
+				// A change came while this load ran: its answer is old
+				// already, and the days it would replace stay until a
+				// fresh load comes.
+				a.loadTimeline(f)
 				return
 			}
 			f.loaded = true

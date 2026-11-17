@@ -256,6 +256,7 @@ func (a *app) toggleFavorite(v *viewer) {
 	id, favorite := v.id, !v.favorite
 	v.favoriteBusy = true
 	base, token := a.login.serverURL, a.login.user.Token
+	a.expectFavoriteEcho([]string{id}, favorite)
 	go func() {
 		got, err := setAssetFavorite(base, token, id, favorite)
 		a.update(func() {
@@ -264,6 +265,7 @@ func (a *app) toggleFavorite(v *viewer) {
 			}
 			v.favoriteBusy = false
 			if err != nil {
+				a.forgetFavoriteEcho([]string{id})
 				a.notice = "无法更新收藏：" + err.Error()
 				return
 			}
@@ -1228,7 +1230,7 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 	}
 	a.main.albumBack = b
 	a.main.section = sectionAlbums
-	if f := &a.main.albums; !f.loaded && !f.loading {
+	if f := &a.main.albums; (!f.loaded || f.stale) && !f.loading {
 		a.loadAlbums(f)
 	}
 	a.openAlbum(&album{ID: al.ID, Name: al.Name, Count: al.Count, Cover: al.Cover, Bm: al.Bm})
