@@ -234,6 +234,7 @@ const (
 	uploadSending
 	uploadDone
 	uploadFailed
+	uploadTrashed
 )
 
 // uploadFile is one file of a local upload: its name and size, how much of
@@ -262,10 +263,12 @@ type albumUpload struct {
 	list  ui.ListState
 	// adding tells that the files are in and the album is taking them.
 	adding bool
-	// summary words how the upload went, which the dialog shows when it
-	// ends; summaryErr gives it the warning's color.
-	summary    string
-	summaryErr bool
+	// summary words how the upload went, which the task list shows when it
+	// ends; summaryErr gives it the error's color, and summaryWarn the
+	// warning's, for files that were already in the trash.
+	summary     string
+	summaryErr  bool
+	summaryWarn bool
 }
 
 // selectState is the timeline's choice of many assets at once: the ones
@@ -744,6 +747,8 @@ func (a *app) uploadStatusButton(c *ui.Context) ui.Element {
 			ui.Spinner(c).Size(11, 11).Label("正在上传")
 		case u.summaryErr:
 			ui.Icon(c, errorIcon).Size(12, 12).TextColor(t.Danger)
+		case u.summaryWarn:
+			ui.Icon(c, errorIcon).Size(12, 12).TextColor(t.Warning)
 		default:
 			ui.Icon(c, uploadIcon).Size(12, 12).TextColor(t.TextMuted)
 		}
@@ -2866,8 +2871,11 @@ func (a *app) uploadTasksHeader(c *ui.Context) {
 				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
 		case u.summary != "":
 			ink := t.Text.Alpha(0.7)
-			if u.summaryErr {
+			switch {
+			case u.summaryErr:
 				ink = t.Danger
+			case u.summaryWarn:
+				ink = t.Warning
 			}
 			ui.Text(c, u.summary).FontSize(11.5).TextColor(ink).MaxWidth(376)
 		}
@@ -2897,8 +2905,7 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 	row.Children(func() {
 		ui.Box(c).Size(28, 28).Shrink(0).Radius(7).Background(well).Center().
 			Children(func() {
-				ui.Icon(c, uploadIcon).Size(14, 14).
-					TextColor(t.Text.Alpha(0.55))
+				ui.Icon(c, uploadIcon).Size(14, 14).TextColor(ink)
 			})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2908,12 +2915,18 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 				ui.Text(c, status).FontSize(11.5).TextColor(ink).
 					Width(46).TextAlign(ui.End).SingleLine()
 			})
-			if f.status == uploadFailed {
+			if f.status == uploadFailed || f.status == uploadTrashed {
 				msg := f.err
-				if msg == "" {
+				ink := t.Danger
+				if f.status == uploadTrashed {
+					ink = t.Warning
+					if msg == "" {
+						msg = "已在回收站，请先恢复后再添加"
+					}
+				} else if msg == "" {
 					msg = "上传失败"
 				}
-				ui.Text(c, msg).FontSize(11).TextColor(t.Danger).
+				ui.Text(c, msg).FontSize(11).TextColor(ink).
 					SingleLine().Ellipsis("…")
 				return
 			}
@@ -2992,6 +3005,8 @@ func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
 		return "已上传", t.Text.Alpha(0.65)
 	case uploadFailed:
 		return "失败", t.Danger
+	case uploadTrashed:
+		return "回收站", t.Warning
 	default:
 		return "等待", t.Text.Alpha(0.65)
 	}
@@ -3001,7 +3016,7 @@ func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
 // 1.
 func uploadFileFraction(f *uploadFile) float64 {
 	switch f.status {
-	case uploadDone:
+	case uploadDone, uploadTrashed:
 		return 1
 	case uploadSending, uploadFailed:
 		if f.size > 0 {
@@ -3020,7 +3035,7 @@ func uploadOverall(files []uploadFile) float64 {
 	var done float64
 	for i := range files {
 		switch files[i].status {
-		case uploadDone, uploadFailed:
+		case uploadDone, uploadFailed, uploadTrashed:
 			done++
 		case uploadSending:
 			done += uploadFileFraction(&files[i])
