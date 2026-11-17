@@ -352,7 +352,6 @@ var (
 	renameIcon      = svgIcon(`<path d="M3.1 12.9l.8-3.1 7.3-7.3a1.5 1.5 0 0 1 2.1 0l.2.2a1.5 1.5 0 0 1 0 2.1l-7.3 7.3z"/><path d="M9.8 3.9l2.3 2.3"/>`)
 	deleteIcon      = svgIcon(`<path d="M3.2 4.6h9.6"/><path d="M6.4 4.6V3.4a.9.9 0 0 1 .9-.9h1.4a.9.9 0 0 1 .9.9v1.2"/><path d="M4.7 4.6l.6 8a1 1 0 0 0 1 .9h3.4a1 1 0 0 0 1-.9l.6-8"/><path d="M6.8 7v4"/><path d="M9.2 7v4"/>`)
 	searchIcon      = svgIcon(`<circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2l3.3 3.3"/>`)
-	refreshIcon     = svgIcon(`<path d="M13.2 8a5.2 5.2 0 1 1-1.5-3.7"/><path d="M13.2 2.7v2.8h-2.8"/>`)
 	signOutIcon     = svgIcon(`<path d="M6.6 3H4.7A1.7 1.7 0 0 0 3 4.7v6.6A1.7 1.7 0 0 0 4.7 13h1.9"/><path d="M10.2 5.4L12.8 8l-2.6 2.6"/><path d="M6.6 8h6.2"/>`)
 	errorIcon       = svgIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M8 5.2v3.4"/><path d="M8 10.9v.1"/>`)
 	sidebarIcon     = svgIcon(`<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>`)
@@ -639,15 +638,8 @@ func (a *app) cardHeader(c *ui.Context) {
 		if viewerOpen {
 			a.favoriteButton(c, viewer)
 			a.detailsButton(c, viewer.showDetails)
-		} else if !pickerOpen {
-			if a.timelineShown() {
-				a.selectButton(c)
-			}
-			refresh := a.refreshSection
-			if a.main.results.open {
-				refresh = a.refreshSearch
-			}
-			a.iconButton(c, refreshIcon, "刷新", refresh)
+		} else if !pickerOpen && a.timelineShown() {
+			a.selectButton(c)
 		}
 		if ownControls {
 			ui.Box(c).Width(controlsW + 6)
