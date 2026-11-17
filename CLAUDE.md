@@ -14,6 +14,7 @@
 - `timeline.go`：Immich 时间线、相册、搜索、缩略图、动图原图和资源详情的数据请求与转换，以及批量收藏与移到回收站的请求。
 - `albums.go`：相册的重命名、删除与向相册批量添加资源。
 - `upload.go`：从本地选择照片与视频上传到 Immich，并把上传成功的资源加入相册（含进度与结果提示）。
+- `socket.go`：跟随 Immich 的 Socket.IO WebSocket（`/api/socket.io`），按服务器事件自动刷新当前页面与相册列表。
 - `viewer.go`：照片查看器、详情面板、照片导航（含箭头随指针悬停淡入）与缩放平移、GIF 动图播放，以及缩略图与查看器之间的过渡。
 - `video.go`：视频与 Live Photo 播放。
 - `login.go`、`session.go`：服务器连接、登录、会话恢复及凭据存储，以及登录步骤之间的过渡。
