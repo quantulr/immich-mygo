@@ -78,6 +78,8 @@ func (a *app) beginAlbumUpload(al *album) {
 			a.notice = uploadNotice(name, len(ids), failed, res, addErr, firstErr)
 			if len(ids) > 0 && addErr == nil {
 				a.loadAlbums(&a.main.albums)
+				// The uploads are in the album: show it.
+				a.revealAlbum(al)
 			}
 		})
 	}()
