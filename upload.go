@@ -13,6 +13,9 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
+
+	"immich-mygo/immichapi"
 )
 
 // uploadTimeout is how long one file may take to reach the server: an
@@ -37,7 +40,7 @@ func (a *app) beginAlbumUpload(al *album) {
 	u.files = nil
 	u.list = ui.ListState{}
 	u.adding = false
-	u.summary, u.summaryErr = "", false
+	u.summary, u.summaryErr, u.summaryWarn = "", false, false
 	parent := a.win
 	base, token := a.login.serverURL, a.login.user.Token
 	id, name := al.ID, al.Name
@@ -90,7 +93,7 @@ func (a *app) beginAlbumUpload(al *album) {
 			u.open = true
 		})
 		var ids []string
-		failed := 0
+		failed, trashed := 0, 0
 		var firstErr error
 		for i := range files {
 			path := files[i].path
@@ -103,7 +106,7 @@ func (a *app) beginAlbumUpload(al *album) {
 				f.sent = 0
 				f.err = ""
 			})
-			assetID, err := uploadAsset(base, token, path, func(sent, total int64) {
+			assetID, inTrash, err := uploadAsset(base, token, path, func(sent, total int64) {
 				a.update(func() {
 					if !alive() || i >= len(u.files) {
 						return
@@ -118,12 +121,17 @@ func (a *app) beginAlbumUpload(al *album) {
 					}
 				})
 			})
-			if err != nil {
+			switch {
+			case err != nil:
 				failed++
 				if firstErr == nil {
 					firstErr = err
 				}
-			} else {
+			case inTrash:
+				// The server holds the file already, in the trash, which
+				// keeps it out of an album until it is restored.
+				trashed++
+			default:
 				ids = append(ids, assetID)
 			}
 			done := i + 1
@@ -132,10 +140,15 @@ func (a *app) beginAlbumUpload(al *album) {
 					return
 				}
 				f := &u.files[i]
-				if err != nil {
+				switch {
+				case err != nil:
 					f.status = uploadFailed
 					f.err = err.Error()
-				} else {
+				case inTrash:
+					f.status = uploadTrashed
+					f.sent = f.size
+					f.err = "已在回收站，请先恢复后再添加"
+				default:
 					f.status = uploadDone
 					f.sent = f.size
 				}
@@ -154,7 +167,7 @@ func (a *app) beginAlbumUpload(al *album) {
 			a.expectAlbumEcho(id)
 			res, addErr = addAssetsToAlbum(base, token, id, ids)
 		}
-		notice := uploadNotice(name, len(ids), failed, res, addErr, firstErr)
+		notice := uploadNotice(name, len(ids), failed, trashed, res, addErr, firstErr)
 		a.update(func() {
 			if !alive() {
 				return
@@ -166,6 +179,7 @@ func (a *app) beginAlbumUpload(al *album) {
 			u.adding = false
 			u.summary = notice
 			u.summaryErr = failed > 0 || addErr != nil
+			u.summaryWarn = !u.summaryErr && trashed > 0
 			if !u.open {
 				a.notice = notice
 			}
@@ -180,24 +194,25 @@ func (a *app) beginAlbumUpload(al *album) {
 
 // uploadAsset sends the file at path to the server as an asset, and returns
 // the ID it holds there. A file the server holds already comes back with
-// the ID of that copy. progress, when not nil, hears how many of the file's
-// bytes the request has read.
-func uploadAsset(base, token, path string, progress func(sent, total int64)) (string, error) {
+// the ID of that copy; inTrash tells that the copy is in the trash, which
+// keeps it out of an album. progress, when not nil, hears how many of the
+// file's bytes the request has read.
+func uploadAsset(base, token, path string, progress func(sent, total int64)) (id string, inTrash bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("无法读取文件：%v", err)
+		return "", false, fmt.Errorf("无法读取文件：%v", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", fmt.Errorf("无法读取文件：%v", err)
+		return "", false, fmt.Errorf("无法读取文件：%v", err)
 	}
 	if info.IsDir() {
-		return "", errors.New("不能上传文件夹")
+		return "", false, errors.New("不能上传文件夹")
 	}
 	client, err := immichClientTimeout(base, token, uploadTimeout)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -212,28 +227,50 @@ func uploadAsset(base, token, path string, progress func(sent, total int64)) (st
 	defer cancel()
 	resp, err := client.UploadAssetWithBodyWithResponse(ctx, nil, mw.FormDataContentType(), pr)
 	if err != nil {
-		return "", requestError(err)
+		return "", false, requestError(err)
 	}
 	switch code := resp.StatusCode(); code {
 	case http.StatusOK, http.StatusCreated:
 		var id string
+		var status immichapi.AssetMediaStatus
 		switch {
 		case resp.JSON201 != nil:
-			id = resp.JSON201.Id.String()
+			id, status = resp.JSON201.Id.String(), resp.JSON201.Status
 		case resp.JSON200 != nil:
-			id = resp.JSON200.Id.String()
+			id, status = resp.JSON200.Id.String(), resp.JSON200.Status
 		}
 		if id == "" {
-			return "", errors.New("服务器没有返回资源编号")
+			return "", false, errors.New("服务器没有返回资源编号")
 		}
-		return id, nil
+		if status == immichapi.AssetMediaStatusDuplicate && assetInTrash(client, id) {
+			return id, true, nil
+		}
+		return id, false, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "", errSessionExpired
+		return "", false, errSessionExpired
 	case http.StatusRequestEntityTooLarge:
-		return "", errors.New("文件太大，服务器拒绝了上传")
+		return "", false, errors.New("文件太大，服务器拒绝了上传")
 	default:
-		return "", fmt.Errorf("服务器返回了 %s", resp.Status())
+		return "", false, fmt.Errorf("服务器返回了 %s", resp.Status())
 	}
+}
+
+// assetInTrash tells whether the asset a duplicate upload matched is in the
+// trash. Immich refuses to add a trashed asset to an album, although the
+// upload itself comes back with that asset's ID as a duplicate; a lookup
+// that fails leaves the file to the album's own answer.
+func assetInTrash(client *immichapi.ClientWithResponses, id string) bool {
+	assetID, err := uuid.Parse(id)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	resp, err := client.GetAssetInfoWithResponse(ctx, assetID, &immichapi.GetAssetInfoParams{})
+	if err != nil || resp.JSON200 == nil {
+		return false
+	}
+	return resp.JSON200.IsTrashed
 }
 
 // writeAssetForm fills the multipart form of an upload: the dates and the
@@ -288,24 +325,39 @@ func (r *uploadProgressReader) Read(p []byte) (int, error) {
 }
 
 // uploadNotice words what an upload did: how many files went up, how many
-// did not, and what adding the uploaded ones to the album did.
-func uploadNotice(name string, uploaded, failed int, res albumAddResult, addErr, firstErr error) string {
+// did not, how many were already in the trash, and what adding the uploaded
+// ones to the album did.
+func uploadNotice(name string, uploaded, failed, trashed int, res albumAddResult, addErr, firstErr error) string {
 	if uploaded == 0 {
-		if firstErr != nil {
-			return "上传失败：" + firstErr.Error()
+		switch {
+		case firstErr != nil:
+			notice := "上传失败：" + firstErr.Error()
+			if trashed > 0 {
+				notice += fmt.Sprintf("；%d 项已在回收站", trashed)
+			}
+			return notice
+		case trashed > 0:
+			return fmt.Sprintf("%d 项已在回收站，请先恢复后再添加", trashed)
+		default:
+			return "没有文件上传成功"
 		}
-		return "没有文件上传成功"
 	}
 	if addErr != nil {
 		notice := fmt.Sprintf("已上传 %d 项，但添加到相册失败：%v", uploaded, addErr)
 		if failed > 0 {
 			notice += fmt.Sprintf("；%d 项上传失败", failed)
 		}
+		if trashed > 0 {
+			notice += fmt.Sprintf("；%d 项已在回收站", trashed)
+		}
 		return notice
 	}
 	notice := albumAddNotice(name, res, uploaded)
 	if failed > 0 {
 		notice += fmt.Sprintf("；%d 项上传失败", failed)
+	}
+	if trashed > 0 {
+		notice += fmt.Sprintf("；%d 项已在回收站，未添加到相册", trashed)
 	}
 	return notice
 }
