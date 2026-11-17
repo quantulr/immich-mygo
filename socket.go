@@ -425,6 +425,9 @@ func (a *app) applyServerChanges(change serverChanges) {
 	if change.album != "" && a.main.albumFeed.source.album == change.album {
 		a.main.albumFeed.stale = true
 	}
+	if change.albums {
+		a.main.albums.stale = true
+	}
 	// A page of its own covers the section: the image page, the search
 	// results, or a choice of many photos, which the loads would disturb.
 	if a.main.viewer != nil || a.main.results.open || a.main.selection.on {
@@ -458,6 +461,20 @@ func (a *app) applyServerChanges(change serverChanges) {
 // loaded: one that never showed loads when it does.
 func (a *app) reloadFeed(f *feed) {
 	if !f.loaded || f.loading {
+		return
+	}
+	a.loadTimeline(f)
+}
+
+// reloadShown loads what the section shows again when the server told of
+// changes while a page of its own covered it.
+func (a *app) reloadShown() {
+	f := a.main.current()
+	if !f.loaded || f.loading || !f.stale {
+		return
+	}
+	if f == &a.main.albums {
+		a.loadAlbums(f)
 		return
 	}
 	a.loadTimeline(f)

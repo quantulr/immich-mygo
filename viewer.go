@@ -211,9 +211,15 @@ func (a *app) reloadViewerPhoto() {
 
 // closeViewer puts the timeline back.
 func (a *app) closeViewer() {
+	v := a.main.viewer
 	a.stopVideo()
 	a.stopGIF()
 	a.main.viewer = nil
+	if v != nil {
+		// Changes the server told of while the page was open show now,
+		// which the page kept from loading while it showed.
+		a.reloadShown()
+	}
 }
 
 // stopGIF stops the animation the image page plays, if one plays.
