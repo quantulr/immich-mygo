@@ -75,6 +75,30 @@ func (c *thumbCache) put(p *photo) {
 	}
 }
 
+// adopt gives old's cached thumbnail to p, as a feed loads the asset again:
+// the pixels stay, and the cache counts them against p from now on.
+func (c *thumbCache) adopt(old, p *photo) bool {
+	if old == nil || p == nil || old == p || p.Bm != nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.elems == nil {
+		return false
+	}
+	e, ok := c.elems[old]
+	if !ok || old.Bm == nil {
+		return false
+	}
+	item := e.Value.(*thumbItem)
+	delete(c.elems, old)
+	item.p = p
+	p.Bm = old.Bm
+	old.Bm = nil
+	c.elems[p] = e
+	return true
+}
+
 // clear lets every thumbnail's pixels go, as when the session ends.
 func (c *thumbCache) clear() {
 	c.mu.Lock()

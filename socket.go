@@ -22,8 +22,15 @@ import (
 // again what the window shows when a change comes from elsewhere.
 const (
 	// socketSettle is how long changes wait before the page loads again:
-	// an upload of many photos comes as many events.
+	// an upload of many photos comes as many events, and waiting afresh on
+	// each one keeps a long upload to a load when it pauses.
 	socketSettle = time.Second
+	// socketSettleMax bounds that wait, so that a stream that never pauses
+	// still loads the page now and then.
+	socketSettleMax = 5 * time.Second
+	// socketEchoTTL is how long a change the window asked the server for
+	// is taken for its own when the server tells of it.
+	socketEchoTTL = 10 * time.Second
 	// socketRetryStart and socketRetryMax bound the wait before a
 	// connection is tried again, which grows while the server stays away.
 	socketRetryStart = 2 * time.Second
@@ -40,6 +47,17 @@ type socketState struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	conn   *websocket.Conn
+	// favorites and albums note the changes the window asked the server
+	// for, so that its telling of them loads nothing again.
+	favorites map[string]favoriteEcho
+	albums    map[string]time.Time
+}
+
+// favoriteEcho is a favorite change the window asked the server for, and
+// when it did.
+type favoriteEcho struct {
+	favorite bool
+	at       time.Time
 }
 
 // serverChanges is what the server told of since the window last loaded:
@@ -95,6 +113,8 @@ func (a *app) followServer() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.socket.mu.Lock()
 	a.socket.cancel = cancel
+	a.socket.favorites = nil
+	a.socket.albums = nil
 	a.socket.mu.Unlock()
 	base, token := a.login.serverURL, a.login.user.Token
 	go a.socketLoop(ctx, base, token)
@@ -114,6 +134,104 @@ func (a *app) stopFollowingServer() {
 	if conn != nil {
 		_ = conn.Close()
 	}
+}
+
+// expectFavoriteEcho notes that the window is about to mark the assets, so
+// that the server's telling of its own change loads nothing again.
+func (a *app) expectFavoriteEcho(ids []string, favorite bool) {
+	if len(ids) == 0 {
+		return
+	}
+	now := time.Now()
+	s := &a.socket
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.favorites == nil {
+		s.favorites = make(map[string]favoriteEcho, len(ids))
+	}
+	for id, e := range s.favorites {
+		if now.Sub(e.at) > socketEchoTTL {
+			delete(s.favorites, id)
+		}
+	}
+	for _, id := range ids {
+		s.favorites[id] = favoriteEcho{favorite: favorite, at: now}
+	}
+}
+
+// favoriteEcho tells whether the server's telling of the asset is the
+// window's own change, taking the note away: the next telling is news again.
+func (a *app) favoriteEcho(id string, favorite bool) bool {
+	s := &a.socket
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.favorites[id]
+	if !ok {
+		return false
+	}
+	delete(s.favorites, id)
+	return e.favorite == favorite && time.Since(e.at) <= socketEchoTTL
+}
+
+// forgetFavoriteEcho takes back the notes of changes the window asked for
+// but the server did not make.
+func (a *app) forgetFavoriteEcho(ids []string) {
+	s := &a.socket
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		delete(s.favorites, id)
+	}
+}
+
+// expectAlbumEcho notes that the window is about to change the album, so
+// that the server's telling of its own change loads nothing again.
+func (a *app) expectAlbumEcho(id string) {
+	if id == "" {
+		return
+	}
+	s := &a.socket
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.albums == nil {
+		s.albums = make(map[string]time.Time)
+	}
+	now := time.Now()
+	for old, at := range s.albums {
+		if now.Sub(at) > socketEchoTTL {
+			delete(s.albums, old)
+		}
+	}
+	s.albums[id] = now
+}
+
+// albumEcho tells whether the server's telling of the album is the window's
+// own change, taking the note away.
+func (a *app) albumEcho(id string) bool {
+	if id == "" {
+		return false
+	}
+	s := &a.socket
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.albums[id]
+	if !ok {
+		return false
+	}
+	delete(s.albums, id)
+	return time.Since(at) <= socketEchoTTL
+}
+
+// forgetAlbumEcho takes back the note of a change the window asked for but
+// the server did not make.
+func (a *app) forgetAlbumEcho(id string) {
+	if id == "" {
+		return
+	}
+	s := &a.socket
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.albums, id)
 }
 
 // socketLoop connects and reconnects while the account stays signed in,
@@ -249,7 +367,7 @@ func (a *app) socketSession(ctx context.Context, base, token string, connectedBe
 			if !ok {
 				continue
 			}
-			if change, ok := socketChangesOf(name, args); ok {
+			if change, ok := a.socketChangesOf(name, args); ok {
 				changes.add(ctx, a, change)
 			}
 		case msg == "41" || strings.HasPrefix(msg, "1"):
@@ -293,27 +411,40 @@ func socketEvent(msg string) (name string, args []json.RawMessage, ok bool) {
 }
 
 // socketChangesOf is what an event of the server asks the window to load
-// again, and whether it is one the window follows.
-func socketChangesOf(name string, args []json.RawMessage) (serverChanges, bool) {
+// again, and whether it is one the window follows. A change the window
+// asked for itself is taken in without loading: its marks and its lists
+// already show it, and only the favorites' own days may still miss it.
+func (a *app) socketChangesOf(name string, args []json.RawMessage) (serverChanges, bool) {
 	switch name {
 	case "on_upload_success":
 		return serverChanges{assets: true, albums: true}, true
 	case "on_asset_update":
-		change := serverChanges{assets: true}
 		var asset struct {
 			ID         string `json:"id"`
 			IsFavorite bool   `json:"isFavorite"`
 		}
-		if len(args) > 0 && json.Unmarshal(args[0], &asset) == nil && asset.ID != "" {
-			change.favorites = map[string]bool{asset.ID: asset.IsFavorite}
+		if len(args) == 0 || json.Unmarshal(args[0], &asset) != nil || asset.ID == "" {
+			return serverChanges{assets: true}, true
 		}
-		return change, true
+		favorites := map[string]bool{asset.ID: asset.IsFavorite}
+		if a.favoriteEcho(asset.ID, asset.IsFavorite) {
+			// The window made this change: the days it loaded carry the
+			// mark already, and the favorites' days load when shown.
+			return serverChanges{favorites: favorites}, true
+		}
+		return serverChanges{assets: true, favorites: favorites}, true
 	case "on_asset_trash", "on_asset_restore", "on_asset_delete":
 		return serverChanges{assets: true, albums: true}, true
 	case "on_asset_hidden":
 		return serverChanges{assets: true}, true
 	case "on_album_update":
-		return serverChanges{albums: true, album: socketArgID(args)}, true
+		id := socketArgID(args)
+		if a.albumEcho(id) {
+			// The window's own change: its grid, its page and the albums
+			// it loaded after the change already show it.
+			return serverChanges{}, false
+		}
+		return serverChanges{albums: true, album: id}, true
 	case "on_album_delete":
 		return serverChanges{albums: true, gone: socketArgID(args)}, true
 	default:
@@ -355,21 +486,36 @@ func socketSend(ws *websocket.Conn, msg string) error {
 }
 
 // socketChanges gathers what the server told of, and loads the page again
-// once the telling pauses: a burst of events loads it once.
+// once the telling pauses: a burst of events loads it once, or once every
+// socketSettleMax while it never pauses.
 type socketChanges struct {
 	mu    sync.Mutex
 	set   serverChanges
 	timer *time.Timer
+	// first is when the changes waiting began, which bounds how long a
+	// stream of events can hold the page from loading.
+	first time.Time
 }
 
-// add takes in a telling and asks for the page to load once it pauses.
+// add takes in a telling and asks for the page to load once it pauses:
+// every telling waits afresh, so a long upload loads the page when it
+// pauses rather than once a second while it runs.
 func (c *socketChanges) add(ctx context.Context, a *app, change serverChanges) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.set.merge(change)
+	now := time.Now()
 	if c.timer == nil {
-		c.timer = time.AfterFunc(socketSettle, func() { c.flush(ctx, a) })
+		c.first = now
 	}
+	wait := socketSettle
+	if left := c.first.Add(socketSettleMax).Sub(now); left < wait {
+		wait = max(left, 0)
+	}
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.timer = time.AfterFunc(wait, func() { c.flush(ctx, a) })
 }
 
 // flush loads what the tellings changed on the pages that show it, if the
@@ -378,6 +524,7 @@ func (c *socketChanges) flush(ctx context.Context, a *app) {
 	c.mu.Lock()
 	change := c.set
 	c.set = serverChanges{}
+	c.first = time.Time{}
 	if c.timer != nil {
 		c.timer.Stop()
 		c.timer = nil
@@ -395,8 +542,9 @@ func (c *socketChanges) flush(ctx context.Context, a *app) {
 }
 
 // applyServerChanges brings what the window shows up to date with what the
-// server told of. A change that came from the window itself lands here
-// too, as the server tells every client; loading again is harmless.
+// server told of. A change the window made itself is noted without a load,
+// its marks and lists already showing it, and only the favorites' days,
+// whose membership it changed, load when shown.
 func (a *app) applyServerChanges(change serverChanges) {
 	if a.login.user == nil || a.login.user.Token == "" {
 		return
@@ -414,6 +562,12 @@ func (a *app) applyServerChanges(change serverChanges) {
 		if !favorite && (a.main.viewer == nil || a.main.viewer.feed != &a.main.favorites) {
 			dropPhotos(&a.main.favorites, set)
 		}
+	}
+	if len(change.favorites) > 0 {
+		// A mark changes which assets the favorites hold: their days load
+		// again when shown, even for the window's own change, whose days on
+		// screen carry the mark already.
+		a.main.favorites.stale = true
 	}
 	// What the sections hold changed, whether or not one of them shows
 	// now: those that are not shown load again when they are.
@@ -444,9 +598,11 @@ func (a *app) applyServerChanges(change serverChanges) {
 			a.reloadFeed(&a.main.albumFeed)
 		}
 	}
-	// The album list loads again even under an album's page, so that a
-	// name or cover changed elsewhere shows there too.
-	if change.albums {
+	// The album list loads at once while its grid shows, and for an album
+	// whose name or cover changed elsewhere; the counts an asset event
+	// changes load it when the grid shows again.
+	gridShown := a.main.section == sectionAlbums && a.main.albumOpen == nil
+	if change.albums && (change.album != "" || gridShown) {
 		if f := &a.main.albums; f.loaded && !f.loading {
 			a.loadAlbums(f)
 		}

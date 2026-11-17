@@ -71,13 +71,17 @@ func (a *app) beginAlbumUpload(al *album) {
 		var res albumAddResult
 		var addErr error
 		if len(ids) > 0 {
+			a.expectAlbumEcho(id)
 			res, addErr = addAssetsToAlbum(base, token, id, ids)
 		}
 		a.update(func() {
 			a.main.upload = albumUpload{}
+			if addErr != nil {
+				a.forgetAlbumEcho(id)
+			}
 			a.notice = uploadNotice(name, len(ids), failed, res, addErr, firstErr)
 			if len(ids) > 0 && addErr == nil {
-				a.loadAlbums(&a.main.albums)
+				a.refreshAlbums()
 				// The uploads are in the album: show it.
 				a.revealAlbum(al)
 			}
