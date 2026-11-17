@@ -2909,6 +2909,15 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 	t := c.Theme()
 	well, _, _, _, _ := glassControlFaces(t)
 	status, ink := uploadFileStatus(t, f)
+	icon, iconInk := uploadIcon, ink
+	switch f.status {
+	case uploadDone:
+		icon, iconInk = checkIcon, t.Success
+	case uploadTrashed:
+		// The server holds the file already, in the trash: a bin says
+		// where it is, not an upload that still comes.
+		icon = deleteIcon
+	}
 	row := ui.Row(c).Height(uploadRowH).Gap(10).
 		AlignItems(ui.Center).Label(f.name + "，" + status)
 	if f.err != "" {
@@ -2917,7 +2926,7 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 	row.Children(func() {
 		ui.Box(c).Size(28, 28).Shrink(0).Radius(7).Background(well).Center().
 			Children(func() {
-				ui.Icon(c, uploadIcon).Size(14, 14).TextColor(ink)
+				ui.Icon(c, icon).Size(14, 14).TextColor(iconInk)
 			})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
