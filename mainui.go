@@ -106,8 +106,11 @@ type feed struct {
 	// attempt numbers the loads, so that one that finishes after a newer
 	// one started is dropped.
 	attempt int
-	grid    ui.GridState
-	list    ui.ListState
+	// stale tells that the server told of changes since this feed loaded,
+	// which showing it loads again.
+	stale bool
+	grid  ui.GridState
+	list  ui.ListState
 }
 
 // searchWidth is how wide the search field opens, and the panel of filter
@@ -2668,6 +2671,11 @@ func (a *app) openAlbum(al *album) {
 	a.main.albumOpen = al
 	f := &a.main.albumFeed
 	if f.source.album == al.ID && (f.loaded || f.loading) {
+		if f.loading || !f.stale {
+			return
+		}
+		// The album's days are stale: they show until the fresh ones come.
+		a.reloadFeed(f)
 		return
 	}
 	// The loads of the last album go on numbering, so that one finishing
@@ -2773,7 +2781,10 @@ func (a *app) selectSection(s section) {
 	}
 	a.main.section = s
 	f := a.main.current()
-	if f.loaded || f.loading {
+	if f.loading {
+		return
+	}
+	if f.loaded && !f.stale {
 		return
 	}
 	if s == sectionAlbums {
@@ -2993,6 +3004,11 @@ func (a *app) enterMain() {
 	a.loadTimeline(&a.main.photos)
 	a.loadClipEnabled()
 	a.loadAvatar()
+	// The window follows the server's changes; the tests' view runs
+	// without a window, and without connections of its own.
+	if a.win != nil {
+		a.followServer()
+	}
 }
 
 // loadAvatar loads the user's profile image off the UI thread, publishing
@@ -3026,6 +3042,7 @@ func (a *app) loadAlbums(f *feed) {
 		return
 	}
 	f.loading = true
+	f.stale = false
 	f.err = nil
 	f.attempt++
 	attempt := f.attempt
@@ -3041,8 +3058,33 @@ func (a *app) loadAlbums(f *feed) {
 				f.err = err
 				return
 			}
+			// The albums that stay keep the covers they showed; only the
+			// ones whose cover changed load it again.
+			type cover struct {
+				asset string
+				bm    *ui.Bitmap
+			}
+			old := make(map[string]cover, len(f.albums))
+			for _, al := range f.albums {
+				old[al.ID] = cover{al.Cover, al.Bm}
+			}
+			for _, al := range albums {
+				if o, ok := old[al.ID]; ok && o.bm != nil && o.asset == al.Cover {
+					al.Bm = o.bm
+				}
+			}
 			f.loaded = true
 			f.albums = albums
+			// The open album, when the list holds it, takes the fresh copy:
+			// its name and count may have changed elsewhere.
+			if open := a.main.albumOpen; open != nil {
+				for _, al := range albums {
+					if al.ID == open.ID {
+						a.main.albumOpen = al
+						break
+					}
+				}
+			}
 		})
 		if err != nil {
 			return
@@ -3059,6 +3101,7 @@ func (a *app) loadTimeline(f *feed) {
 		return
 	}
 	f.loading = true
+	f.stale = false
 	f.err = nil
 	f.attempt++
 	attempt := f.attempt

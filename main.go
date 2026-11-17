@@ -44,6 +44,9 @@ type app struct {
 	// video plays the video the image page shows, and serves it to the
 	// system's player.
 	video videoState
+	// socket follows the server's changes, so that what the window shows
+	// keeps up with the account used elsewhere.
+	socket socketState
 	// preferences are the interface's choices that outlast a run.
 	preferences preferences
 	// notice is what the view tells as a toast on its next build, as the

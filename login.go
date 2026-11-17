@@ -458,6 +458,7 @@ func (a *app) backToServer() {
 // server invalidates the token in the background; the saved session
 // loses its token now, keeping only what the next run prefills.
 func (a *app) signOut() {
+	a.stopFollowingServer()
 	l := &a.login
 	l.authAttempt++
 	l.signingIn = false
