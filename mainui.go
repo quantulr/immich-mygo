@@ -2952,6 +2952,8 @@ func (a *app) closeSearch() {
 	s.albumPicker = false
 	s.albumQuery = ""
 	s.albumSearchPending = false
+	// Changes that came while the results covered the section show now.
+	a.reloadShown()
 }
 
 // loadClipEnabled learns whether the server searches images by meaning, off
