@@ -1676,6 +1676,9 @@ func (a *app) dayHeading(c *ui.Context, f *feed, i int, d *timelineDay) {
 	})
 	if d.err != nil && h.Clicked() {
 		d.err = nil
+		// A day that kept its photos while a fresh load failed loads
+		// them again.
+		d.reload = d.reload || d.loaded
 		a.loadDay(f, i)
 	}
 }
@@ -2319,7 +2322,8 @@ func (a *app) addChosenToAlbum(al *album) {
 }
 
 // loadShownDays loads the days the timeline shows, and those just past its
-// end, so that a scroll finds them ready.
+// end, so that a scroll finds them ready; a day a refresh kept loads again
+// when it is shown.
 func (a *app) loadShownDays(f *feed, starts []int) {
 	first, last := f.list.Visible()
 	if last < first {
@@ -2340,17 +2344,19 @@ func (a *app) loadShownDays(f *feed, starts []int) {
 }
 
 // loadDay loads one day of the timeline off the UI thread, publishing it
-// through app.update. Its thumbnails load as the tiles show, not with the
-// day.
+// through app.update. A day that kept its photos loads again too, showing
+// them until the fresh ones come; its thumbnails load as the tiles show,
+// not with the day.
 func (a *app) loadDay(f *feed, i int) {
 	if i < 0 || i >= len(f.days) || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
 	d := f.days[i]
-	if d.loaded || d.loading || d.err != nil {
+	if d.loading || d.err != nil || (d.loaded && !d.reload) {
 		return
 	}
 	d.loading = true
+	d.reload = false
 	attempt := f.attempt
 	base, token, src := a.login.serverURL, a.login.user.Token, f.source
 	go func() {
@@ -2732,17 +2738,24 @@ func (a *app) openAlbum(al *album) {
 }
 
 // revealAlbum shows an album's page from wherever the window is, for a
-// change that put assets in it. The album's days load again rather than
-// show what an earlier look kept.
+// change that put assets in it. The album's days load again; when it is
+// the album already shown, they keep their photos until the fresh ones
+// come, rather than emptying the page.
 func (a *app) revealAlbum(al *album) {
 	a.selectSection(sectionAlbums)
 	f := &a.main.albumFeed
 	if f.source.album == al.ID {
-		attempt := f.attempt
-		// The photos that stay keep the thumbnails they showed.
-		a.keepThumbs(f)
-		carried := f.carried
-		*f = feed{source: timelineSource{album: al.ID}, attempt: attempt, carried: carried}
+		a.main.albumOpen = al
+		if f.loading {
+			// The load on its way may have started before the change:
+			// load again when it ends.
+			f.stale = true
+			return
+		}
+		if f.loaded {
+			a.loadTimeline(f)
+			return
+		}
 	}
 	a.openAlbum(al)
 }
@@ -3207,6 +3220,39 @@ func (a *app) carryThumbs(f *feed, photos []*photo) {
 	}
 }
 
+// mergeDays builds the days a fresh timeline shows from the buckets the
+// server returned, keeping the days loaded before: a day still there shows
+// its photos while it loads again, rather than emptying the timeline for
+// the length of the loads.
+func mergeDays(previous, buckets []*timelineDay) []*timelineDay {
+	if len(previous) == 0 {
+		return buckets
+	}
+	loaded := make(map[string]*timelineDay, len(previous))
+	for _, d := range previous {
+		if d.loaded {
+			loaded[d.key] = d
+		}
+	}
+	days := make([]*timelineDay, 0, len(buckets))
+	for _, d := range buckets {
+		old := loaded[d.key]
+		if old == nil {
+			days = append(days, d)
+			continue
+		}
+		delete(loaded, d.key)
+		// The day keeps what it showed and loads again when it is shown.
+		// Its count waits for that load, so the heading and its photos stay
+		// in step. A load that was on its way is dropped by the new attempt.
+		old.loading = false
+		old.reload = true
+		old.err = nil
+		days = append(days, old)
+	}
+	return days
+}
+
 // loadTimeline loads a timeline off the UI thread, the user's photos,
 // their favorites or an album's days, publishing what it finds through
 // app.update. A load that finishes after another started is dropped.
@@ -3240,7 +3286,9 @@ func (a *app) loadTimeline(f *feed) {
 				return
 			}
 			f.loaded = true
-			f.days = days
+			// The days already loaded keep their photos while the fresh
+			// ones load, so a refresh does not empty the timeline.
+			f.days = mergeDays(f.days, days)
 			// The top of the timeline comes first, before the list can
 			// tell what it shows.
 			a.loadDay(f, 0)

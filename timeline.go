@@ -26,7 +26,10 @@ type timelineDay struct {
 	photos  []*photo
 	loaded  bool
 	loading bool
-	err     error
+	// reload tells that a loaded day loads again, its photos staying
+	// until the fresh ones come.
+	reload bool
+	err    error
 }
 
 // photo is an asset of the timeline, and its thumbnail once it loads. Only
