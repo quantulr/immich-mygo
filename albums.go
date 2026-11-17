@@ -117,6 +117,52 @@ func addAssetsToAlbum(base, token, albumID string, ids []string) (albumAddResult
 	return res, nil
 }
 
+// removeAssetsFromAlbum takes the assets of ids out of the album id, through
+// the server, and returns the IDs the album no longer holds. The assets
+// themselves stay on the server.
+func removeAssetsFromAlbum(base, token, albumID string, ids []string) ([]string, error) {
+	album, err := uuid.Parse(albumID)
+	if err != nil {
+		return nil, errors.New("相册的编号无效，请刷新")
+	}
+	assets := assetIDs(ids)
+	if len(assets) == 0 {
+		return nil, errors.New("没有可移除的照片")
+	}
+	client, err := immichClientTimeout(base, token, bulkTimeout)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bulkTimeout)
+	defer cancel()
+	resp, err := client.RemoveAssetFromAlbumWithResponse(ctx, album,
+		immichapi.RemoveAssetFromAlbumJSONRequestBody{Ids: assets})
+	if err != nil {
+		return nil, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到相册，请刷新"); err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		// No answer for the assets one by one: the album took them all out.
+		out := make([]string, len(assets))
+		for i, id := range assets {
+			out[i] = id.String()
+		}
+		return out, nil
+	}
+	removed := make([]string, 0, len(assets))
+	for _, r := range *resp.JSON200 {
+		if r.Success {
+			removed = append(removed, r.Id.String())
+		}
+	}
+	if len(removed) == 0 {
+		return nil, errors.New("相册没有移除这些照片")
+	}
+	return removed, nil
+}
+
 // albumAddNotice words what adding assets to an album did, the ones it held
 // already apart from the ones it refused.
 func albumAddNotice(name string, res albumAddResult, total int) string {

@@ -401,6 +401,7 @@ var (
 	favoritesOnIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M8 13.1S2.6 9.8 2.6 6.2A3 3 0 0 1 8 4.3a3 3 0 0 1 5.4 1.9c0 3.6-5.4 6.9-5.4 6.9z"/></svg>`))
 	albumsIcon      = svgIcon(`<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M2.5 10l3-2.4 2.4 1.9 2-1.4 3.6 2.4"/>`)
 	addPhotosIcon   = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M12.4 8.4v5.2"/><path d="M9.8 11h5.2"/>`)
+	minusPhotosIcon = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M9.8 11h5.2"/>`)
 	uploadIcon      = svgIcon(`<path d="M8 10.4V2.8"/><path d="M5.1 5.6L8 2.7l2.9 2.9"/><path d="M2.9 9.6v2.5a1.4 1.4 0 0 0 1.4 1.4h7.4a1.4 1.4 0 0 0 1.4-1.4V9.6"/>`)
 	renameIcon      = svgIcon(`<path d="M3.1 12.9l.8-3.1 7.3-7.3a1.5 1.5 0 0 1 2.1 0l.2.2a1.5 1.5 0 0 1 0 2.1l-7.3 7.3z"/><path d="M9.8 3.9l2.3 2.3"/>`)
 	deleteIcon      = svgIcon(`<path d="M3.2 4.6h9.6"/><path d="M6.4 4.6V3.4a.9.9 0 0 1 .9-.9h1.4a.9.9 0 0 1 .9.9v1.2"/><path d="M4.7 4.6l.6 8a1 1 0 0 0 1 .9h3.4a1 1 0 0 0 1-.9l.6-8"/><path d="M6.8 7v4"/><path d="M9.2 7v4"/>`)
@@ -1962,6 +1963,12 @@ func (a *app) beginSelect() {
 	s.albumPick, s.trashAsk = false, false
 }
 
+// selectionInAlbum tells that the selection chooses what an open album's
+// page shows, whose photos can leave the album.
+func (a *app) selectionInAlbum() bool {
+	return a.main.albumOpen != nil && a.main.selection.feed == &a.main.albumFeed
+}
+
 // endSelect leaves choosing, and takes the marks away. A request already on
 // its way goes on, and applies what it changes; it just no longer closes a
 // choice that began after it.
@@ -2150,6 +2157,12 @@ func (a *app) selectionBar(c *ui.Context) {
 		}
 		a.selectionAction(c, icon, label, false, disabled, a.setChosenFavorite)
 		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, a.openAlbumPick)
+		if a.selectionInAlbum() {
+			// The photos of an album's page can leave that album, which
+			// keeps them on the server.
+			a.selectionAction(c, minusPhotosIcon, "从此相册移除", false, disabled,
+				a.removeChosenFromAlbum)
+		}
 		a.selectionAction(c, deleteIcon, "移到回收站", true, disabled, a.askTrashChosen)
 	})
 }
@@ -2423,6 +2436,57 @@ func (a *app) addChosenToAlbum(al *album) {
 			if s.seq == seq {
 				// The assets are in the album: show it.
 				a.revealAlbum(al)
+			}
+		})
+	}()
+}
+
+// removeChosenFromAlbum takes the chosen assets out of the album shown,
+// through the server, and out of its days. The assets stay on the server,
+// outside the album.
+func (a *app) removeChosenFromAlbum() {
+	s := &a.main.selection
+	al := a.main.albumOpen
+	if s.busy || s.chosen.Len() == 0 || al == nil ||
+		a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	ids, _ := chosenAssets(s)
+	name := al.Name
+	s.seq++
+	seq := s.seq
+	s.busy, s.action = true, "正在从相册移除"
+	base, token := a.login.serverURL, a.login.user.Token
+	a.expectAlbumEcho(al.ID)
+	go func() {
+		removed, err := removeAssetsFromAlbum(base, token, al.ID, ids)
+		a.update(func() {
+			if s.seq == seq {
+				s.busy, s.action = false, ""
+			}
+			if err != nil {
+				a.forgetAlbumEcho(al.ID)
+				a.notice = "从相册移除失败：" + err.Error()
+				return
+			}
+			set := make(map[string]struct{}, len(removed))
+			for _, id := range removed {
+				set[id] = struct{}{}
+			}
+			if a.main.albumFeed.source.album == al.ID {
+				dropPhotos(&a.main.albumFeed, set)
+			}
+			al.Count -= len(removed)
+			if al.Count < 0 {
+				al.Count = 0
+			}
+			notice := fmt.Sprintf("已从「%s」移除 %d 项", name, len(removed))
+			if failed := len(ids) - len(removed); failed > 0 {
+				notice += fmt.Sprintf("，%d 项未能移除", failed)
+			}
+			a.notice = notice
+			if s.seq == seq {
+				a.endSelectShown()
 			}
 		})
 	}()
