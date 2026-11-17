@@ -233,6 +233,9 @@ const (
 	uploadWaiting uploadStatus = iota
 	uploadSending
 	uploadDone
+	// uploadDuplicate is a file the server held already, out of the
+	// trash, which the album took as it would a new one.
+	uploadDuplicate
 	uploadFailed
 	uploadTrashed
 )
@@ -2925,6 +2928,8 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 	switch f.status {
 	case uploadDone:
 		icon, iconInk = checkIcon, t.Success
+	case uploadDuplicate:
+		icon, iconInk = errorIcon, t.Warning
 	case uploadTrashed:
 		// The server holds the file already, in the trash: a bin says
 		// where it is, not an upload that still comes.
@@ -3036,6 +3041,8 @@ func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
 		return "上传中", t.Accent
 	case uploadDone:
 		return "已上传", t.Text.Alpha(0.65)
+	case uploadDuplicate:
+		return "已添加", t.Text.Alpha(0.65)
 	case uploadFailed:
 		return "失败", t.Danger
 	case uploadTrashed:
@@ -3049,7 +3056,7 @@ func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
 // 1.
 func uploadFileFraction(f *uploadFile) float64 {
 	switch f.status {
-	case uploadDone, uploadTrashed:
+	case uploadDone, uploadDuplicate, uploadTrashed:
 		return 1
 	case uploadSending, uploadFailed:
 		if f.size > 0 {
@@ -3077,7 +3084,7 @@ func uploadOverall(files []uploadFile) float64 {
 	var done float64
 	for i := range files {
 		switch files[i].status {
-		case uploadDone, uploadFailed, uploadTrashed:
+		case uploadDone, uploadDuplicate, uploadFailed, uploadTrashed:
 			done++
 		case uploadSending:
 			done += uploadFileFraction(&files[i])
