@@ -218,32 +218,6 @@ type albumDeleteState struct {
 	album *album
 }
 
-// albumAddState is the picker that adds photos already on the server to an
-// album: the photos loaded, those chosen, and how loading them went.
-// attempt numbers the loads, so that one that finishes after the picker
-// opened again is dropped.
-type albumAddState struct {
-	open   bool
-	album  *album
-	photos []*photo
-	chosen ui.Selection[string]
-	grid   ui.GridState
-	// loaded tells that the first page came; loading that a page is on its
-	// way, whether the first or one after it. err tells a page that did
-	// not load; commitErr the add the server refused, which shows by the
-	// buttons.
-	loaded    bool
-	loading   bool
-	err       string
-	commitErr string
-	busy      bool
-	// page is the page after the photos shown, 0 at the end, and total how
-	// many photos the server holds.
-	page    int
-	total   int
-	attempt int
-}
-
 // selectState is the timeline's choice of many assets at once: the ones
 // chosen, the timeline they belong to, and the request that takes them all.
 // albumPick shows the albums they can be added to, and trashAsk asks before
@@ -254,6 +228,10 @@ type selectState struct {
 	// feed is the timeline the choice was made in; leaving it ends the
 	// choice.
 	feed *feed
+	// album is the album the choice was opened to add its photos to, from
+	// the grid's menu, which the bar adds them to straight; nil for a
+	// choice made from the header, whose bar picks an album.
+	album *album
 	// busy tells that a request is on its way, which action names for the
 	// bar. seq numbers the requests, so that one finishing after the
 	// choice ended still applies its change, without closing a newer one.
@@ -286,10 +264,7 @@ type mainState struct {
 	// gives an album another name, the other asks before deleting it.
 	albumRename albumRenameState
 	albumDelete albumDeleteState
-	// albumAdd is the picker that adds photos already on the server to an
-	// album, and albumMenu the album whose context menu shows, which only
-	// one of them does.
-	albumAdd  albumAddState
+	// albumMenu is the album whose context menu shows.
 	albumMenu string
 	// selection is the timeline's choice of many assets at once, with the
 	// bar that acts on them.
@@ -626,6 +601,10 @@ func (a *app) cardHeader(c *ui.Context) {
 			if n := a.main.results.total; n > 0 {
 				count = fmt.Sprintf("%d 项", n)
 			}
+		case a.main.selection.on && a.main.selection.album != nil:
+			// The choice was opened from the album's menu: the header names
+			// the album its bar adds the chosen photos to.
+			title = "添加到「" + a.main.selection.album.Name + "」"
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(600).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
@@ -1783,6 +1762,7 @@ func (a *app) beginSelect() {
 	s := &a.main.selection
 	s.on = true
 	s.feed = a.main.current()
+	s.album = nil
 	s.chosen.Clear()
 	s.busy, s.action = false, ""
 	s.albumPick, s.trashAsk = false, false
@@ -1797,6 +1777,7 @@ func (a *app) endSelect() {
 	s.on, s.busy, s.action = false, false, ""
 	s.chosen.Clear()
 	s.feed = nil
+	s.album = nil
 	s.albumPick, s.trashAsk = false, false
 }
 
@@ -1960,7 +1941,14 @@ func (a *app) selectionBar(c *ui.Context) {
 			icon, label = favoritesOnIcon, "取消收藏"
 		}
 		a.selectionAction(c, icon, label, false, disabled, a.setChosenFavorite)
-		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, a.openAlbumPick)
+		addToAlbum := a.openAlbumPick
+		if s.album != nil {
+			// The choice was opened for this album: the bar adds to it
+			// straight, without asking which.
+			al := s.album
+			addToAlbum = func() { a.addChosenToAlbum(al) }
+		}
+		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, addToAlbum)
 		a.selectionAction(c, deleteIcon, "移到回收站", true, disabled, a.askTrashChosen)
 	})
 }
@@ -2029,7 +2017,7 @@ func (a *app) selectionAlbumDialog(c *ui.Context) {
 			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 				switch {
 				case f.err != nil:
-					a.albumAddMessage(c, "无法加载相册："+f.err.Error(),
+					a.dialogMessage(c, "无法加载相册："+f.err.Error(),
 						t.Danger, "重试", func() { a.loadAlbums(f) })
 				case !f.loaded:
 					ui.Column(c).Fill().Center().Gap(8).Children(func() {
@@ -2039,7 +2027,7 @@ func (a *app) selectionAlbumDialog(c *ui.Context) {
 						})
 					})
 				case len(f.albums) == 0:
-					a.albumAddMessage(c, "还没有相册，先在 Immich 中创建一个。",
+					a.dialogMessage(c, "还没有相册，先在 Immich 中创建一个。",
 						t.TextMuted, "", nil)
 				default:
 					a.selectionAlbumList(c, f)
@@ -2308,7 +2296,6 @@ func (a *app) albumsPage(c *ui.Context, f *feed) {
 	}
 	ui.Column(c).Fill().Children(func() {
 		a.albumDialogs(c)
-		a.albumAddDialog(c)
 		ui.Row(c).Height(28).Margin(12, 12, 0, 12).Children(func() {
 			ui.SearchField(c.Key("album-filter"), &a.main.albumQuery).
 				Width(albumFilterW).Radius(14).
@@ -2366,8 +2353,8 @@ func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
 }
 
 // albumContextMenu gives an album of the grid its context menu, drawn in
-// the window on Liquid Glass: open the album, add photos to it, and the
-// changes that need the server.
+// the window on Liquid Glass: adding photos to it, and the changes that
+// need the server.
 func (a *app) albumContextMenu(c *ui.Context, target ui.Element, al *album) {
 	if al.menuOpen && a.main.albumMenu != al.ID {
 		// Another album's menu opened since: this one closes.
@@ -2417,7 +2404,6 @@ func (a *app) albumMenuPanel(c *ui.Context, m ui.MenuParts, panel ui.Element, al
 			Enter:     &ui.Motion{Scale: 0.92},
 		})
 	panel.Children(func() {
-		a.albumMenuItem(c, m, forwardIcon, "打开相册", t.Text, func() { a.openAlbum(al) })
 		a.albumMenuItem(c, m, addPhotosIcon, "添加照片…", t.Text, func() { a.beginAlbumAdd(al) })
 		ui.Box(c).Height(1).AlignSelf(ui.Stretch).Margin(4, 2).
 			Background(t.Border.Alpha(0.7))
@@ -2571,145 +2557,25 @@ func (a *app) deleteAlbum(al *album) {
 	}()
 }
 
-// beginAlbumAdd opens the picker that adds photos already on the server to
-// an album, and loads the newest page of them.
+// beginAlbumAdd opens the timeline with its selection on, to choose photos
+// already on the server for the album: what is chosen goes into it straight,
+// without the picker of albums.
 func (a *app) beginAlbumAdd(al *album) {
-	s := &a.main.albumAdd
-	*s = albumAddState{open: true, album: al, page: 1, attempt: s.attempt + 1}
-	a.loadAlbumAddPage()
+	al.menuOpen = false
+	a.main.albumMenu = ""
+	a.selectSection(sectionPhotos)
+	s := &a.main.selection
+	s.on = true
+	s.feed = &a.main.photos
+	s.album = al
+	s.chosen.Clear()
+	s.busy, s.action = false, ""
+	s.albumPick, s.trashAsk = false, false
 }
 
-// loadAlbumAddPage loads the page after the photos the picker shows, off
-// the UI thread. A page that comes after the picker opened again is
-// dropped.
-func (a *app) loadAlbumAddPage() {
-	s := &a.main.albumAdd
-	if s.loading || s.page == 0 || a.login.user == nil || a.login.user.Token == "" {
-		return
-	}
-	s.loading, s.err = true, ""
-	attempt := s.attempt
-	page := s.page
-	base, token := a.login.serverURL, a.login.user.Token
-	go func() {
-		photos, total, next, err := fetchSearchPage(base, token, searchRequest{}, page)
-		a.update(func() {
-			if attempt != s.attempt {
-				return
-			}
-			s.loading = false
-			if err != nil {
-				s.err = "无法加载照片：" + err.Error()
-				return
-			}
-			s.loaded = true
-			seen := make(map[string]struct{}, len(s.photos))
-			for _, p := range s.photos {
-				seen[p.ID] = struct{}{}
-			}
-			for _, p := range photos {
-				if _, ok := seen[p.ID]; ok {
-					continue
-				}
-				seen[p.ID] = struct{}{}
-				s.photos = append(s.photos, p)
-			}
-			s.total, s.page = total, next
-		})
-	}()
-}
-
-// albumAddDialog shows the picker that adds photos already on the server
-// to an album: the newest of them in a grid, a click to choose one or take
-// it out, and the buttons that cancel or add the chosen ones.
-func (a *app) albumAddDialog(c *ui.Context) {
-	s := &a.main.albumAdd
-	if s.album == nil {
-		return
-	}
-	t := c.Theme()
-	ui.Modal(c, &s.open, func() {
-		winW, winH := c.Size()
-		ui.Column(c).Width(min(float32(640), winW-96)).Height(min(float32(480), winH-120)).
-			Gap(10).Children(func() {
-			ui.Row(c).Height(22).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "添加照片到「"+s.album.Name+"」").FontSize(15).FontWeight(600).
-					SingleLine().Ellipsis("…")
-				ui.Spacer(c)
-				if s.total > 0 {
-					ui.Text(c, fmt.Sprintf("共 %d 项", s.total)).
-						FontSize(11.5).TextColor(t.TextMuted)
-				}
-				a.albumAddChosenCount(c)
-			})
-			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
-				switch {
-				case s.err != "" && !s.loaded:
-					a.albumAddMessage(c, s.err, t.Danger, "重试", a.loadAlbumAddPage)
-				case !s.loaded:
-					ui.Column(c).Fill().Center().Gap(8).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Spinner(c).Label("正在加载照片")
-							ui.Text(c, "正在加载照片…").FontSize(12).TextColor(t.TextMuted)
-						})
-					})
-				case len(s.photos) == 0:
-					a.albumAddMessage(c, "没有可以添加的照片。", t.TextMuted, "", nil)
-				default:
-					ui.Column(c).Fill().Children(func() {
-						ui.GridView(c.Key("album-add-grid"), &s.grid, len(s.photos),
-							104, 104, func(i int) {
-								a.albumAddTile(c, i, s.photos[i])
-							}).Grow(1)
-						// More photos wait past the grid, at its end, apart
-						// from the dialog's own buttons.
-						if s.loading || s.err != "" || s.page > 0 {
-							ui.Row(c).Height(30).Center().Gap(8).Children(func() {
-								switch {
-								case s.loading:
-									ui.Spinner(c).Label("正在加载更多")
-									ui.Text(c, "正在加载…").FontSize(11.5).TextColor(t.TextMuted)
-								case s.err != "":
-									ui.Text(c, s.err).FontSize(11.5).TextColor(t.Danger).
-										MaxWidth(420).SingleLine().Ellipsis("…")
-									ui.Button(c, "重试").OnClick(a.loadAlbumAddPage)
-								default:
-									ui.Button(c, "加载更多").OnClick(a.loadAlbumAddPage)
-								}
-							})
-						}
-					})
-				}
-			})
-			ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
-				if s.commitErr != "" {
-					ui.Text(c, s.commitErr).FontSize(11.5).TextColor(t.Danger).
-						SingleLine().Ellipsis("…")
-				}
-				ui.Spacer(c)
-				if ui.Button(c, "取消").Disabled(s.busy).Clicked() {
-					s.open = false
-				}
-				label := "添加"
-				if n := s.chosen.Len(); n > 0 {
-					label = fmt.Sprintf("添加 %d 项", n)
-				}
-				ui.PrimaryButton(c, label).
-					Disabled(s.chosen.Len() == 0 || s.busy).OnClick(a.commitAlbumAdd)
-			})
-			if s.busy {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Label("正在添加照片")
-					ui.Text(c, "正在添加…").FontSize(12).TextColor(t.TextMuted)
-				})
-			}
-		})
-	})
-}
-
-// albumAddMessage shows what the picker has to tell in place of its grid,
+// dialogMessage shows what a dialog has to tell in place of its content,
 // and a button that retries a load that failed.
-func (a *app) albumAddMessage(c *ui.Context, msg string, ink ui.Color, action string, fn func()) {
+func (a *app) dialogMessage(c *ui.Context, msg string, ink ui.Color, action string, fn func()) {
 	ui.Column(c).Fill().Center().Gap(10).Padding(24).Children(func() {
 		ui.Text(c, msg).FontSize(12.5).TextColor(ink).MaxWidth(460).
 			TextAlign(ui.Center)
@@ -2717,135 +2583,6 @@ func (a *app) albumAddMessage(c *ui.Context, msg string, ink ui.Color, action st
 			ui.Button(c, action).OnClick(fn)
 		}
 	})
-}
-
-// albumAddChosenCount shows how many photos the picker would add, in the
-// accent color once it would add any, so that the count itself tells a
-// choice was made.
-func (a *app) albumAddChosenCount(c *ui.Context) {
-	t := c.Theme()
-	n := a.main.albumAdd.chosen.Len()
-	count := ui.Text(c, fmt.Sprintf("已选 %d 项", n)).FontSize(12)
-	if n > 0 {
-		count.TextColor(t.Accent).FontWeight(600)
-	} else {
-		count.TextColor(t.TextMuted)
-	}
-}
-
-// albumAddTile is one photo of the picker: its thumbnail, a dim at once
-// while it is pressed, a mark that springs up once it is chosen, and a
-// click that chooses it or takes it out.
-func (a *app) albumAddTile(c *ui.Context, i int, p *photo) {
-	t := c.Theme()
-	s := &a.main.albumAdd
-	chosen := s.chosen.Has(p.ID)
-	label := fmt.Sprintf("照片 %d", i+1)
-	if p.Video {
-		label = fmt.Sprintf("视频 %d", i+1)
-	}
-	tile := ui.Box(c).Fill().Radius(9).Clip().Background(t.SurfaceHover).
-		Cursor(ui.CursorPointer).Label(label)
-	switch {
-	case p.Bm != nil:
-		a.thumbs.touch(p)
-	case !p.loading && !p.failed:
-		a.loadThumbnail(p, &s.attempt)
-	}
-	pressed := false
-	if b, ok := tile.PressedButton(); ok && b == 0 {
-		pressed = true
-	}
-	switch {
-	case p.Bm != nil:
-		tile.Children(func() {
-			ui.Image(c, p.Bm).Fill().Fit(ui.Cover)
-			switch {
-			case p.Video:
-				a.videoBadge(c, p.Duration)
-			case p.Live:
-				a.livePhotoBadge(c)
-			}
-		})
-	case p.Video:
-		tile.Center().Children(func() {
-			ui.Icon(c, playIcon).Size(18, 18).TextColor(t.TextMuted)
-		})
-	default:
-		tile.Center().Children(func() {
-			ui.Icon(c, photosIcon).Size(18, 18).TextColor(t.TextMuted)
-		})
-	}
-	// The click shows the dim as it goes down, before the choice changes
-	// on release. It stays among the children whether pressed or not, so
-	// that the marks after it keep their place, and their animation.
-	tile.Children(func() {
-		dim := ui.Box(c).Absolute().Fill().IgnoreInput(true)
-		if pressed {
-			dim.Background(ui.RGBA(0, 0, 0, 0.10))
-		}
-	})
-	if chosen {
-		tile.Children(func() {
-			veil := ui.Box(c.Key("add-veil")).Absolute().Fill().IgnoreInput(true).
-				Background(ui.RGBA(0, 0, 0, 0.18))
-			veil.Transition(ui.ElementTransition{
-				Animation:    &albumPickFade,
-				ExitDuration: 90 * time.Millisecond,
-				Enter:        &ui.Motion{},
-				Exit:         &ui.Motion{},
-			})
-			mark := ui.Box(c.Key("add-mark")).Absolute().Right(6).Top(6).Size(20, 20).Radius(10).
-				Background(t.Accent).Center().IgnoreInput(true)
-			mark.Transition(ui.ElementTransition{
-				Animation:    &albumPickPop,
-				ExitDuration: 90 * time.Millisecond,
-				Enter:        &ui.Motion{Scale: 0.4},
-				Exit:         &ui.Motion{Scale: 0.6},
-			})
-			mark.Children(func() {
-				ui.Icon(c, checkIcon).Size(11, 11).TextColor(t.AccentText)
-			})
-		})
-	}
-	if tile.Clicked() {
-		s.commitErr = ""
-		if chosen {
-			s.chosen.Remove(p.ID)
-		} else {
-			s.chosen.Add(p.ID)
-		}
-	}
-}
-
-// commitAlbumAdd adds the photos chosen in the picker to its album,
-// through the server.
-func (a *app) commitAlbumAdd() {
-	s := &a.main.albumAdd
-	if s.album == nil || s.busy || s.chosen.Len() == 0 ||
-		a.login.user == nil || a.login.user.Token == "" {
-		return
-	}
-	ids := make([]string, 0, s.chosen.Len())
-	for id := range s.chosen.All() {
-		ids = append(ids, id)
-	}
-	base, token := a.login.serverURL, a.login.user.Token
-	id, name := s.album.ID, s.album.Name
-	s.busy, s.commitErr = true, ""
-	go func() {
-		res, err := addAssetsToAlbum(base, token, id, ids)
-		a.update(func() {
-			s.busy = false
-			if err != nil {
-				s.commitErr = err.Error()
-				return
-			}
-			s.open = false
-			a.notice = albumAddNotice(name, res, len(ids))
-			a.loadAlbums(&a.main.albums)
-		})
-	}()
 }
 
 // openAlbum shows an album's days in place of the grid. The album last
