@@ -2841,7 +2841,19 @@ func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
 			Padding(12).Gap(10).Radius(16).Material(glass.Glass{}).
 			Shadow(0, 10, 30, 0, shade).
 			AttachTo(anchor, ui.AnchorBottomLeft, ui.AnchorTopLeft).
-			Margin(6, 0, 0, 0).AttachEdgeMargin(12)
+			Margin(6, 0, 0, 0).AttachEdgeMargin(12).
+			// It grows out of the button it hangs from and fades as it
+			// comes and goes. No blur: MyGo paints a blurred element into
+			// a layer of its own, where the glass would read an empty
+			// backdrop and show as an opaque pane until the blur ends.
+			TransformOrigin(0, 0).
+			Transition(ui.ElementTransition{
+				Animation:    &albumMenuMotion,
+				Enter:        &ui.Motion{Scale: 0.94},
+				Exit:         &ui.Motion{Scale: 0.96},
+				ExitDuration: 120 * time.Millisecond,
+				ExitEase:     ui.EaseOut,
+			})
 		panel.Children(func() {
 			a.uploadTasksHeader(c)
 			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
