@@ -110,7 +110,7 @@ func (a *app) beginAlbumUpload(al *album) {
 				f.sent = 0
 				f.err = ""
 			})
-			assetID, inTrash, err := uploadAsset(base, token, path, func(sent, total int64) {
+			assetID, duplicate, inTrash, err := uploadAsset(base, token, path, func(sent, total int64) {
 				a.update(func() {
 					idx := u.batchStart + i
 					if !alive() || idx >= len(u.files) {
@@ -154,6 +154,11 @@ func (a *app) beginAlbumUpload(al *album) {
 					f.status = uploadTrashed
 					f.sent = f.size
 					f.err = "已在回收站，请先恢复后再添加"
+				case duplicate:
+					// The server held the file already: the album took
+					// that copy, which was not uploaded again.
+					f.status = uploadDuplicate
+					f.sent = f.size
 				default:
 					f.status = uploadDone
 					f.sent = f.size
@@ -200,25 +205,25 @@ func (a *app) beginAlbumUpload(al *album) {
 
 // uploadAsset sends the file at path to the server as an asset, and returns
 // the ID it holds there. A file the server holds already comes back with
-// the ID of that copy; inTrash tells that the copy is in the trash, which
-// keeps it out of an album. progress, when not nil, hears how many of the
-// file's bytes the request has read.
-func uploadAsset(base, token, path string, progress func(sent, total int64)) (id string, inTrash bool, err error) {
+// the ID of that copy, duplicate telling that it did; inTrash tells that
+// the copy is in the trash, which keeps it out of an album. progress, when
+// not nil, hears how many of the file's bytes the request has read.
+func uploadAsset(base, token, path string, progress func(sent, total int64)) (id string, duplicate, inTrash bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false, fmt.Errorf("无法读取文件：%v", err)
+		return "", false, false, fmt.Errorf("无法读取文件：%v", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", false, fmt.Errorf("无法读取文件：%v", err)
+		return "", false, false, fmt.Errorf("无法读取文件：%v", err)
 	}
 	if info.IsDir() {
-		return "", false, errors.New("不能上传文件夹")
+		return "", false, false, errors.New("不能上传文件夹")
 	}
 	client, err := immichClientTimeout(base, token, uploadTimeout)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -233,7 +238,7 @@ func uploadAsset(base, token, path string, progress func(sent, total int64)) (id
 	defer cancel()
 	resp, err := client.UploadAssetWithBodyWithResponse(ctx, nil, mw.FormDataContentType(), pr)
 	if err != nil {
-		return "", false, requestError(err)
+		return "", false, false, requestError(err)
 	}
 	switch code := resp.StatusCode(); code {
 	case http.StatusOK, http.StatusCreated:
@@ -246,18 +251,18 @@ func uploadAsset(base, token, path string, progress func(sent, total int64)) (id
 			id, status = resp.JSON200.Id.String(), resp.JSON200.Status
 		}
 		if id == "" {
-			return "", false, errors.New("服务器没有返回资源编号")
+			return "", false, false, errors.New("服务器没有返回资源编号")
 		}
-		if status == immichapi.AssetMediaStatusDuplicate && assetInTrash(client, id) {
-			return id, true, nil
+		if status == immichapi.AssetMediaStatusDuplicate {
+			return id, true, assetInTrash(client, id), nil
 		}
-		return id, false, nil
+		return id, false, false, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "", false, errSessionExpired
+		return "", false, false, errSessionExpired
 	case http.StatusRequestEntityTooLarge:
-		return "", false, errors.New("文件太大，服务器拒绝了上传")
+		return "", false, false, errors.New("文件太大，服务器拒绝了上传")
 	default:
-		return "", false, fmt.Errorf("服务器返回了 %s", resp.Status())
+		return "", false, false, fmt.Errorf("服务器返回了 %s", resp.Status())
 	}
 }
 
