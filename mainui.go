@@ -218,6 +218,14 @@ type albumDeleteState struct {
 	album *album
 }
 
+// albumUpload is a local upload on its way into an album: the files the
+// user chose, and how many of them reached the server.
+type albumUpload struct {
+	busy  bool
+	total int
+	done  int
+}
+
 // selectState is the timeline's choice of many assets at once: the ones
 // chosen, the timeline they belong to, and the request that takes them all.
 // albumPick shows the albums they can be added to, and trashAsk asks before
@@ -266,6 +274,9 @@ type mainState struct {
 	albumDelete albumDeleteState
 	// albumMenu is the album whose context menu shows.
 	albumMenu string
+	// upload is a local upload on its way into an album, whose progress the
+	// albums page's header tells.
+	upload albumUpload
 	// selection is the timeline's choice of many assets at once, with the
 	// bar that acts on them.
 	selection selectState
@@ -334,6 +345,7 @@ var (
 	favoritesOnIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M8 13.1S2.6 9.8 2.6 6.2A3 3 0 0 1 8 4.3a3 3 0 0 1 5.4 1.9c0 3.6-5.4 6.9-5.4 6.9z"/></svg>`))
 	albumsIcon      = svgIcon(`<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M2.5 10l3-2.4 2.4 1.9 2-1.4 3.6 2.4"/>`)
 	addPhotosIcon   = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M12.4 8.4v5.2"/><path d="M9.8 11h5.2"/>`)
+	uploadIcon      = svgIcon(`<path d="M8 10.4V2.8"/><path d="M5.1 5.6L8 2.7l2.9 2.9"/><path d="M2.9 9.6v2.5a1.4 1.4 0 0 0 1.4 1.4h7.4a1.4 1.4 0 0 0 1.4-1.4V9.6"/>`)
 	renameIcon      = svgIcon(`<path d="M3.1 12.9l.8-3.1 7.3-7.3a1.5 1.5 0 0 1 2.1 0l.2.2a1.5 1.5 0 0 1 0 2.1l-7.3 7.3z"/><path d="M9.8 3.9l2.3 2.3"/>`)
 	deleteIcon      = svgIcon(`<path d="M3.2 4.6h9.6"/><path d="M6.4 4.6V3.4a.9.9 0 0 1 .9-.9h1.4a.9.9 0 0 1 .9.9v1.2"/><path d="M4.7 4.6l.6 8a1 1 0 0 0 1 .9h3.4a1 1 0 0 0 1-.9l.6-8"/><path d="M6.8 7v4"/><path d="M9.2 7v4"/>`)
 	searchIcon      = svgIcon(`<circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2l3.3 3.3"/>`)
@@ -605,6 +617,9 @@ func (a *app) cardHeader(c *ui.Context) {
 			if n := a.main.results.total; n > 0 {
 				count = fmt.Sprintf("%d 项", n)
 			}
+		case a.main.upload.busy && a.main.upload.total > 0 &&
+			a.main.section == sectionAlbums:
+			count = fmt.Sprintf("正在上传 %d/%d", a.main.upload.done, a.main.upload.total)
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(600).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
@@ -2412,8 +2427,8 @@ func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
 }
 
 // albumContextMenu gives an album of the grid its context menu, drawn in
-// the window on Liquid Glass: adding photos to it, and the changes that
-// need the server.
+// the window on Liquid Glass: uploading photos from disk, adding photos
+// already on the server, and the changes that need the server.
 func (a *app) albumContextMenu(c *ui.Context, target ui.Element, al *album) {
 	if al.menuOpen && a.main.albumMenu != al.ID {
 		// Another album's menu opened since: this one closes.
@@ -2463,6 +2478,7 @@ func (a *app) albumMenuPanel(c *ui.Context, m ui.MenuParts, panel ui.Element, al
 			Enter:     &ui.Motion{Scale: 0.92},
 		})
 	panel.Children(func() {
+		a.albumMenuItem(c, m, uploadIcon, "本地上传…", t.Text, func() { a.beginAlbumUpload(al) })
 		a.albumMenuItem(c, m, addPhotosIcon, "添加照片…", t.Text, func() { a.beginAlbumAdd(al) })
 		ui.Box(c).Height(1).AlignSelf(ui.Stretch).Margin(4, 2).
 			Background(t.Border.Alpha(0.7))
