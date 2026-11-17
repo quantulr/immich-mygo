@@ -188,7 +188,6 @@ func (a *app) beginAlbumUpload(al *album) {
 			}
 			u.busy = false
 			u.adding = false
-			u.summary = notice
 			u.summaryErr = failed > 0 || addErr != nil
 			u.summaryWarn = !u.summaryErr && trashed > 0
 			if !u.open {
