@@ -8,9 +8,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // uploadTimeout is how long one file may take to reach the server: an
@@ -18,18 +20,32 @@ import (
 const uploadTimeout = 30 * time.Minute
 
 // beginAlbumUpload asks for files on disk, uploads them to the server, and
-// adds what went up to the album. The dialog and the uploads run off the UI
-// thread; how far they came shows in the header of the albums page.
+// adds what went up to the album. The dialog of the files shows each one's
+// progress; the uploads run off the UI thread and publish through app.update.
 func (a *app) beginAlbumUpload(al *album) {
 	u := &a.main.upload
 	if u.busy || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
 	u.busy = true
+	u.open = false
+	a.uploadSeq++
+	u.seq = a.uploadSeq
+	seq := u.seq
+	u.album = al.Name
 	u.total, u.done = 0, 0
+	u.files = nil
+	u.list = ui.ListState{}
+	u.adding = false
+	u.summary, u.summaryErr = "", false
 	parent := a.win
 	base, token := a.login.serverURL, a.login.user.Token
 	id, name := al.ID, al.Name
+	// alive tells that this upload still owns the state: a new sign-in or
+	// upload has not taken it over.
+	alive := func() bool {
+		return a.main.upload.seq == seq && a.login.user != nil && a.login.user.Token == token
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      parent,
@@ -42,21 +58,66 @@ func (a *app) beginAlbumUpload(al *album) {
 		})
 		if err != nil {
 			a.update(func() {
-				a.main.upload = albumUpload{}
+				if !alive() {
+					return
+				}
+				a.main.upload = albumUpload{seq: seq}
 				a.notice = "无法打开文件选择器：" + err.Error()
 			})
 			return
 		}
 		if len(paths) == 0 {
-			a.update(func() { a.main.upload = albumUpload{} })
+			a.update(func() {
+				if !alive() {
+					return
+				}
+				a.main.upload = albumUpload{seq: seq}
+			})
 			return
 		}
-		a.update(func() { a.main.upload.total = len(paths) })
+		files := make([]uploadFile, len(paths))
+		for i, path := range paths {
+			files[i].path = path
+			files[i].name = filepath.Base(path)
+		}
+		a.update(func() {
+			if !alive() {
+				return
+			}
+			u.files = files
+			u.total = len(files)
+			u.done = 0
+			u.open = true
+		})
 		var ids []string
 		failed := 0
 		var firstErr error
-		for i, path := range paths {
-			assetID, err := uploadAsset(base, token, path)
+		for i := range files {
+			path := files[i].path
+			a.update(func() {
+				if !alive() || !u.busy || i >= len(u.files) {
+					return
+				}
+				f := &u.files[i]
+				f.status = uploadSending
+				f.sent = 0
+				f.err = ""
+			})
+			assetID, err := uploadAsset(base, token, path, func(sent, total int64) {
+				a.update(func() {
+					if !alive() || i >= len(u.files) {
+						return
+					}
+					f := &u.files[i]
+					if f.status != uploadSending {
+						return
+					}
+					f.sent = sent
+					if total > 0 {
+						f.size = total
+					}
+				})
+			})
 			if err != nil {
 				failed++
 				if firstErr == nil {
@@ -66,20 +127,48 @@ func (a *app) beginAlbumUpload(al *album) {
 				ids = append(ids, assetID)
 			}
 			done := i + 1
-			a.update(func() { a.main.upload.done = done })
+			a.update(func() {
+				if !alive() || !u.busy || i >= len(u.files) {
+					return
+				}
+				f := &u.files[i]
+				if err != nil {
+					f.status = uploadFailed
+					f.err = err.Error()
+				} else {
+					f.status = uploadDone
+					f.sent = f.size
+				}
+				u.done = done
+			})
 		}
 		var res albumAddResult
 		var addErr error
 		if len(ids) > 0 {
+			a.update(func() {
+				if !alive() || !u.busy {
+					return
+				}
+				u.adding = true
+			})
 			a.expectAlbumEcho(id)
 			res, addErr = addAssetsToAlbum(base, token, id, ids)
 		}
+		notice := uploadNotice(name, len(ids), failed, res, addErr, firstErr)
 		a.update(func() {
-			a.main.upload = albumUpload{}
+			if !alive() {
+				return
+			}
 			if addErr != nil {
 				a.forgetAlbumEcho(id)
 			}
-			a.notice = uploadNotice(name, len(ids), failed, res, addErr, firstErr)
+			u.busy = false
+			u.adding = false
+			u.summary = notice
+			u.summaryErr = failed > 0 || addErr != nil
+			if !u.open {
+				a.notice = notice
+			}
 			if len(ids) > 0 && addErr == nil {
 				a.refreshAlbums()
 				// The uploads are in the album: show it.
@@ -91,8 +180,9 @@ func (a *app) beginAlbumUpload(al *album) {
 
 // uploadAsset sends the file at path to the server as an asset, and returns
 // the ID it holds there. A file the server holds already comes back with
-// the ID of that copy.
-func uploadAsset(base, token, path string) (string, error) {
+// the ID of that copy. progress, when not nil, hears how many of the file's
+// bytes the request has read.
+func uploadAsset(base, token, path string, progress func(sent, total int64)) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("无法读取文件：%v", err)
@@ -112,7 +202,7 @@ func uploadAsset(base, token, path string) (string, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
-		err := writeAssetForm(mw, f, info)
+		err := writeAssetForm(mw, f, info, progress)
 		if closeErr := mw.Close(); err == nil {
 			err = closeErr
 		}
@@ -148,7 +238,7 @@ func uploadAsset(base, token, path string) (string, error) {
 
 // writeAssetForm fills the multipart form of an upload: the dates and the
 // name Immich keeps of the file, and the file itself.
-func writeAssetForm(mw *multipart.Writer, f *os.File, info os.FileInfo) error {
+func writeAssetForm(mw *multipart.Writer, f *os.File, info os.FileInfo, progress func(sent, total int64)) error {
 	created := info.ModTime().UTC().Format(time.RFC3339Nano)
 	for _, field := range [][2]string{
 		{"fileCreatedAt", created},
@@ -163,8 +253,38 @@ func writeAssetForm(mw *multipart.Writer, f *os.File, info os.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(part, f)
+	_, err = io.Copy(part, &uploadProgressReader{
+		r: f, total: info.Size(), report: progress,
+	})
 	return err
+}
+
+// uploadProgressStep is how often a file tells how far it came while its
+// multipart body is read.
+const uploadProgressStep = 100 * time.Millisecond
+
+// uploadProgressReader counts the bytes of a file as the multipart body
+// reads them, telling now and then how far it came.
+type uploadProgressReader struct {
+	r      io.Reader
+	total  int64
+	sent   int64
+	last   time.Time
+	report func(sent, total int64)
+}
+
+func (r *uploadProgressReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.sent += int64(n)
+		now := time.Now()
+		done := r.total > 0 && r.sent >= r.total
+		if r.report != nil && (done || now.Sub(r.last) >= uploadProgressStep) {
+			r.last = now
+			r.report(r.sent, r.total)
+		}
+	}
+	return n, err
 }
 
 // uploadNotice words what an upload did: how many files went up, how many
