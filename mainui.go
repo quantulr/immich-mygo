@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -635,6 +636,12 @@ func (a *app) cardHeader(c *ui.Context) {
 		if count != "" {
 			ui.Text(c, count).FontSize(11.5).TextColor(t.TextMuted)
 		}
+		if a.refreshing() {
+			// The page loads: the body keeps what it showed or shows
+			// its own loading state, and the title bar tells it too.
+			loading.BouncingDots(c, loading.Options{Size: 12, Color: t.TextMuted}).
+				Label("正在刷新")
+		}
 		ui.Spacer(c)
 		if !pickerOpen {
 			a.searchControl(c)
@@ -649,6 +656,19 @@ func (a *app) cardHeader(c *ui.Context) {
 			ui.Box(c).Width(controlsW + 6)
 		}
 	})
+}
+
+// refreshing tells that the page the title bar names is loading: its old
+// content stays while the server's answer comes.
+func (a *app) refreshing() bool {
+	switch {
+	case a.pickingForAlbum():
+		return a.main.photos.loading
+	case a.main.viewer != nil || a.main.results.open:
+		return false
+	default:
+		return a.main.current().loading
+	}
 }
 
 // albumCount is how many assets the open album holds: what the grid knew
