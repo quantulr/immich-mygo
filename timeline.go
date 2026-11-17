@@ -545,6 +545,34 @@ func fetchPreview(base, token, id string) (*ui.Bitmap, error) {
 	return fetchAssetImage(base, token, id, immichapi.AssetMediaSizePreview, "图片")
 }
 
+// fetchAssetThumbhash returns the thumbhash Immich keeps of an asset, nil
+// when it has none, as for one whose thumbnail job did not run.
+func fetchAssetThumbhash(base, token, id string) (*string, error) {
+	assetID, err := uuid.Parse(id)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	client, err := immichClient(base, token)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.GetAssetInfoWithResponse(ctx, assetID, &immichapi.GetAssetInfoParams{})
+	if err != nil {
+		return nil, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(),
+		"没有找到这个资源，可能已被删除，或当前账号无权访问"); err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		return nil, errors.New("服务器没有返回资源信息")
+	}
+	return resp.JSON200.Thumbhash, nil
+}
+
 // fetchAssetImage returns one of the images Immich stores of an asset.
 func fetchAssetImage(base, token, id string, size immichapi.AssetMediaSize, what string) (*ui.Bitmap, error) {
 	assetID, err := uuid.Parse(id)

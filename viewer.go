@@ -182,10 +182,27 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 	a.loadViewerPreview(v, attempt, base, token, id)
 }
 
+// errNoThumbhash tells that Immich has no thumbhash of the asset, as for
+// one whose thumbnail job did not run: the page says the thumbnail failed.
+var errNoThumbhash = errors.New("加载缩略图失败")
+
 // loadViewerPreview loads the larger image of the asset shown, off the UI
 // thread and published through app.update.
 func (a *app) loadViewerPreview(v *viewer, attempt int, base, token, id string) {
 	go func() {
+		// An asset without a thumbhash has no thumbnail Immich made: the
+		// page says so, rather than leaving the preview's failure to tell
+		// of a picture the server does not have.
+		if hash, err := fetchAssetThumbhash(base, token, id); err == nil &&
+			(hash == nil || *hash == "") {
+			a.update(func() {
+				if a.main.viewer != v || attempt != v.attempt {
+					return
+				}
+				v.err = errNoThumbhash
+			})
+			return
+		}
 		bm, err := fetchPreview(base, token, id)
 		a.update(func() {
 			if a.main.viewer != v || attempt != v.attempt {
@@ -961,6 +978,15 @@ func (a *app) viewerArrow(c *ui.Context, delta int, icon *ui.SVG) {
 
 // viewerError tells why the image did not come, and offers to try again.
 func (a *app) viewerError(c *ui.Context, v *viewer) {
+	if errors.Is(v.err, errNoThumbhash) {
+		// The server has no thumbnail of the asset, as its null thumbhash
+		// tells: a large broken picture says what failed.
+		ui.Column(c.Key("viewer-no-thumbhash")).Fill().Center().Gap(14).Padding(24).Children(func() {
+			ui.Icon(c, brokenImageIcon).Size(72, 72).TextColor(ui.RGBA(255, 255, 255, 0.5))
+			ui.Text(c, "加载缩略图失败").FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
+		})
+		return
+	}
 	title, action, fn := "无法显示这张图片", "重试", a.reloadViewerPhoto
 	if errors.Is(v.err, errSessionExpired) {
 		title, action, fn = "登录已过期", "重新登录", a.signOut
