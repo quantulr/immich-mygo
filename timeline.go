@@ -16,18 +16,25 @@ import (
 	"immich-mygo/immichapi"
 )
 
-// timelineDay is a day of the timeline: how many assets the server says it
-// holds, and the assets themselves once the day loads.
+// timelineDay is a day of the timeline: how many assets it holds, and the
+// assets themselves once its bucket loads.
 type timelineDay struct {
-	key   string
-	count int
-	// photos is nil until the day loads; loaded tells that it did, as an
-	// empty day has none.
+	// bucket is the server's time bucket the day came from: a month, whose
+	// key is its first day. The days of one bucket share it.
+	bucket string
+	// key is the day's local date, "2006-01-02".
+	key string
+	// placeholder tells a bucket that has not loaded yet: one stand-in for
+	// the days the month holds, which its load replaces.
+	placeholder bool
+	count       int
+	// photos is nil until the bucket loads; loaded tells that the day's
+	// assets came, as an empty day has none.
 	photos  []*photo
 	loaded  bool
 	loading bool
-	// reload tells that a loaded day loads again, its photos staying
-	// until the fresh ones come.
+	// reload tells that a day kept from an earlier load loads again with
+	// its bucket, its photos staying until the fresh ones come.
 	reload bool
 	err    error
 }
@@ -116,9 +123,9 @@ type timelineSource struct {
 	album string
 }
 
-// fetchTimelineDays returns the days of a timeline, newest first, with how
-// many assets each holds. The assets of a day load as the timeline shows
-// it.
+// fetchTimelineDays returns the timeline's time buckets, newest first, each
+// a month keyed by its first day. A bucket stands in for the days it holds
+// until it loads, which splits it by local date.
 func fetchTimelineDays(base, token string, src timelineSource) ([]*timelineDay, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -155,7 +162,10 @@ func fetchTimelineDays(base, token string, src timelineSource) ([]*timelineDay, 
 		if bucket.Count <= 0 {
 			continue
 		}
-		days = append(days, &timelineDay{key: bucket.TimeBucket, count: bucket.Count})
+		days = append(days, &timelineDay{
+			bucket: bucket.TimeBucket, key: bucket.TimeBucket,
+			count: bucket.Count, placeholder: true,
+		})
 	}
 	return days, nil
 }
@@ -181,9 +191,10 @@ func sourceParams(src timelineSource) (albumID *uuid.UUID, favorite *bool, visib
 	return albumID, favorite, visibility, nil
 }
 
-// fetchDayAssets returns the assets of one day of a timeline, newest
-// first.
-func fetchDayAssets(base, token, bucket string, src timelineSource) ([]*photo, error) {
+// fetchBucketDays returns the days a bucket of a timeline holds, newest
+// first: the server buckets by month, and each asset's local date splits
+// the month into the days the timeline shows.
+func fetchBucketDays(base, token, bucket string, src timelineSource) ([]*timelineDay, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -194,8 +205,8 @@ func fetchDayAssets(base, token, bucket string, src timelineSource) ([]*photo, e
 	return fetchBucket(ctx, client, bucket, src)
 }
 
-// fetchBucket returns the assets of one bucket of a timeline.
-func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, bucket string, src timelineSource) ([]*photo, error) {
+// fetchBucket returns the days of one bucket of a timeline.
+func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, bucket string, src timelineSource) ([]*timelineDay, error) {
 	order := immichapi.AssetOrderDesc
 	albumID, favorite, visibility, err := sourceParams(src)
 	if err != nil {
@@ -213,7 +224,7 @@ func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, buc
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到这一天的照片，请刷新时间线"); err != nil {
+		"没有找到这个月的照片，请刷新时间线"); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
@@ -221,7 +232,8 @@ func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, buc
 	}
 
 	d := resp.JSON200
-	photos := make([]*photo, 0, len(d.Id))
+	days := make([]*timelineDay, 0, 8)
+	byDay := make(map[string]*timelineDay, 8)
 	for i, id := range d.Id {
 		p := &photo{ID: id}
 		if i < len(d.IsImage) {
@@ -238,9 +250,43 @@ func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, buc
 			p.Live = true
 			p.LiveVideo = *d.LivePhotoVideoId[i]
 		}
-		photos = append(photos, p)
+		day := bucket
+		if i < len(d.FileCreatedAt) {
+			offset := 0.0
+			if i < len(d.LocalOffsetHours) {
+				offset = d.LocalOffsetHours[i]
+			}
+			day = localDay(d.FileCreatedAt[i], offset, bucket)
+		}
+		g := byDay[day]
+		if g == nil {
+			g = &timelineDay{bucket: bucket, key: day, loaded: true}
+			byDay[day] = g
+			days = append(days, g)
+		}
+		g.photos = append(g.photos, p)
+		g.count = len(g.photos)
 	}
-	return photos, nil
+	return days, nil
+}
+
+// localDay is the local date an asset was taken, from the UTC timestamp the
+// bucket gives and the offset of the zone it was taken in. The bucket renders
+// its timestamps with `at time zone 'utc'` and JSONifies them in SQL, so they
+// carry no zone and read as UTC; a timestamp that does not parse leaves the
+// asset on the bucket's first day.
+func localDay(created string, offsetHours float64, fallback string) string {
+	t, err := time.Parse(time.RFC3339, created)
+	if err != nil {
+		t, err = time.Parse("2006-01-02T15:04:05", created)
+		if err != nil {
+			return fallback
+		}
+	}
+	if offsetHours != 0 {
+		t = t.Add(time.Duration(offsetHours * float64(time.Hour)))
+	}
+	return t.Format("2006-01-02")
 }
 
 // searchPageSize is how many results a search asks for at a time, and
@@ -858,6 +904,19 @@ func bucketTitle(bucket string, now time.Time) (title, week string) {
 		return t.Format("2006年"), ""
 	}
 	return bucket, ""
+}
+
+// bucketMonthTitle words the month a bucket covers, which heads the bucket
+// until its days load.
+func bucketMonthTitle(bucket string, now time.Time) string {
+	t, err := time.Parse("2006-01-02", bucket)
+	if err != nil {
+		return bucket
+	}
+	if t.Year() == now.Year() {
+		return t.Format("1月")
+	}
+	return t.Format("2006年1月")
 }
 
 // durationLabel is how long a video runs, as a badge tells it: minutes and
