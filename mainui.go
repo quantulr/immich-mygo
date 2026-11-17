@@ -623,7 +623,8 @@ func (a *app) sideUser(c *ui.Context) {
 // keeps room at its right for the window controls over it. As the sidebar
 // hides, the button that brings it back comes at its left, and the title
 // makes room. An album open from the grid names itself here, with the way
-// back to the grid, and the image page names its day, with the way back to
+// back to the grid and with the ways to take more photos, from the library
+// or from the disk, and the image page names its day, with the way back to
 // the timeline.
 func (a *app) cardHeader(c *ui.Context) {
 	t := c.Theme()
@@ -693,6 +694,12 @@ func (a *app) cardHeader(c *ui.Context) {
 				Label("正在刷新")
 		}
 		ui.Spacer(c)
+		if albumOpen && !pickerOpen {
+			// An open album takes more photos: from the library, chosen on
+			// its own timeline, and from the disk.
+			a.iconButton(c, addPhotosIcon, "添加图片", func() { a.beginAlbumAdd(album) })
+			a.iconButton(c, uploadIcon, "上传图片", func() { a.beginAlbumUpload(album) })
+		}
 		if !pickerOpen {
 			a.searchControl(c)
 		}
