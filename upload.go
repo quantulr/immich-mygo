@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
 
 	"immich-mygo/immichapi"
@@ -31,16 +30,15 @@ func (a *app) beginAlbumUpload(al *album) {
 		return
 	}
 	u.busy = true
-	u.open = false
 	a.uploadSeq++
 	u.seq = a.uploadSeq
 	seq := u.seq
 	u.album = al.Name
 	u.total, u.done = 0, 0
-	u.files = nil
-	u.list = ui.ListState{}
+	u.batchStart = len(u.files)
 	u.adding = false
-	u.summary, u.summaryErr, u.summaryWarn = "", false, false
+	// The tasks of earlier uploads stay: this upload's files join them
+	// when the user chooses them, rather than taking the list over.
 	parent := a.win
 	base, token := a.login.serverURL, a.login.user.Token
 	id, name := al.ID, al.Name
@@ -64,17 +62,20 @@ func (a *app) beginAlbumUpload(al *album) {
 				if !alive() {
 					return
 				}
-				a.main.upload = albumUpload{seq: seq}
+				u.busy = false
+				u.adding = false
 				a.notice = "无法打开文件选择器：" + err.Error()
 			})
 			return
 		}
 		if len(paths) == 0 {
+			// No files chosen: the tasks already listed stay as they are.
 			a.update(func() {
 				if !alive() {
 					return
 				}
-				a.main.upload = albumUpload{seq: seq}
+				u.busy = false
+				u.adding = false
 			})
 			return
 		}
@@ -87,10 +88,12 @@ func (a *app) beginAlbumUpload(al *album) {
 			if !alive() {
 				return
 			}
-			u.files = files
+			u.batchStart = len(u.files)
+			u.files = append(u.files, files...)
 			u.total = len(files)
 			u.done = 0
 			u.open = true
+			u.scrollEnd = true
 		})
 		var ids []string
 		failed, trashed := 0, 0
@@ -98,20 +101,22 @@ func (a *app) beginAlbumUpload(al *album) {
 		for i := range files {
 			path := files[i].path
 			a.update(func() {
-				if !alive() || !u.busy || i >= len(u.files) {
+				idx := u.batchStart + i
+				if !alive() || !u.busy || idx >= len(u.files) {
 					return
 				}
-				f := &u.files[i]
+				f := &u.files[idx]
 				f.status = uploadSending
 				f.sent = 0
 				f.err = ""
 			})
 			assetID, inTrash, err := uploadAsset(base, token, path, func(sent, total int64) {
 				a.update(func() {
-					if !alive() || i >= len(u.files) {
+					idx := u.batchStart + i
+					if !alive() || idx >= len(u.files) {
 						return
 					}
-					f := &u.files[i]
+					f := &u.files[idx]
 					if f.status != uploadSending {
 						return
 					}
@@ -136,10 +141,11 @@ func (a *app) beginAlbumUpload(al *album) {
 			}
 			done := i + 1
 			a.update(func() {
-				if !alive() || !u.busy || i >= len(u.files) {
+				idx := u.batchStart + i
+				if !alive() || !u.busy || idx >= len(u.files) {
 					return
 				}
-				f := &u.files[i]
+				f := &u.files[idx]
 				switch {
 				case err != nil:
 					f.status = uploadFailed

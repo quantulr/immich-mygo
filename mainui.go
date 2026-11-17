@@ -248,9 +248,10 @@ type uploadFile struct {
 	err    string
 }
 
-// albumUpload is a local upload on its way into an album: the files the
-// user chose, how far each came, and what the album's part is doing. Its
-// files are the upload tasks the title bar counts and lists.
+// albumUpload is the local uploads into albums: the files the user chose,
+// how far each came, and what the album's part is doing. The tasks of
+// earlier uploads stay, so that a new upload joins the list rather than
+// taking it over.
 type albumUpload struct {
 	// open tells that the task list shows over the window.
 	open  bool
@@ -259,8 +260,15 @@ type albumUpload struct {
 	album string
 	total int
 	done  int
-	files []uploadFile
-	list  ui.ListState
+	// batchStart is where the files of the upload under way begin: the
+	// tasks of earlier uploads lead the list, and the progress counts this
+	// upload's alone.
+	batchStart int
+	files      []uploadFile
+	list       ui.ListState
+	// scrollEnd asks the next build to show the end of the list, where a
+	// new upload's files joined the earlier ones.
+	scrollEnd bool
 	// adding tells that the files are in and the album is taking them.
 	adding bool
 	// summary words how the upload went, which the task list shows when it
@@ -2803,10 +2811,10 @@ func (a *app) dialogMessage(c *ui.Context, msg string, ink ui.Color, action stri
 // uploadRowH is how tall one file of the upload tasks is.
 const uploadRowH = 52
 
-// uploadTasks floats the files of a local upload over the window: each
-// one's state, how far the upload came, and how it ended. The panel stays
-// while the rest of the window is used; the title bar's upload tasks
-// button shows and hides it, and clearing the tasks removes both.
+// uploadTasks floats the files of the local uploads over the window: each
+// one's state, how far it came, and how it ended. The panel stays while the
+// rest of the window is used; the title bar's upload tasks button shows and
+// hides it, and clearing the tasks removes both.
 func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
 	u := &a.main.upload
 	if !u.open || len(u.files) == 0 || !anchor.Valid() {
@@ -2865,7 +2873,7 @@ func (a *app) uploadTasksHeader(c *ui.Context) {
 			ui.Text(c, "已上传，正在添加到「"+u.album+"」…").
 				FontSize(11.5).TextColor(muted).SingleLine().Ellipsis("…")
 		case u.busy:
-			ui.Progress(c, uploadOverall(u.files)).Height(6).
+			ui.Progress(c, uploadOverall(u.batchFiles())).Height(6).
 				Background(t.Text.Alpha(0.14)).Label("上传进度")
 			ui.Text(c, fmt.Sprintf("正在上传到「%s」 · 已处理 %d / %d 项",
 				u.album, u.done, u.total)).
@@ -2887,6 +2895,10 @@ func (a *app) uploadTasksHeader(c *ui.Context) {
 // progress.
 func (a *app) uploadFileList(c *ui.Context) {
 	u := &a.main.upload
+	if u.scrollEnd {
+		u.list.ScrollToEnd()
+		u.scrollEnd = false
+	}
 	ui.List(c.Key("upload-tasks-list"), &u.list, len(u.files), func(i int) {
 		a.uploadFileRow(c, &u.files[i])
 	})
@@ -3025,6 +3037,15 @@ func uploadFileFraction(f *uploadFile) float64 {
 		}
 	}
 	return 0
+}
+
+// batchFiles are the files of the upload under way; the tasks of earlier
+// uploads stay in the list, ahead of them.
+func (u *albumUpload) batchFiles() []uploadFile {
+	if u.batchStart <= 0 || u.batchStart > len(u.files) {
+		return u.files
+	}
+	return u.files[u.batchStart:]
 }
 
 // uploadOverall is how much of all the files reached the server, from 0 to
