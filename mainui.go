@@ -2282,7 +2282,8 @@ func (a *app) addChosenToAlbum(al *album) {
 			a.notice = albumAddNotice(name, res, len(ids))
 			a.loadAlbums(&a.main.albums)
 			if s.seq == seq {
-				a.endSelect()
+				// The assets are in the album: show it.
+				a.revealAlbum(al)
 			}
 		})
 	}()
@@ -2674,6 +2675,19 @@ func (a *app) openAlbum(al *album) {
 	attempt := f.attempt
 	*f = feed{source: timelineSource{album: al.ID}, attempt: attempt}
 	a.loadTimeline(f)
+}
+
+// revealAlbum shows an album's page from wherever the window is, for a
+// change that put assets in it. The album's days load again rather than
+// show what an earlier look kept.
+func (a *app) revealAlbum(al *album) {
+	a.selectSection(sectionAlbums)
+	f := &a.main.albumFeed
+	if f.source.album == al.ID {
+		attempt := f.attempt
+		*f = feed{source: timelineSource{album: al.ID}, attempt: attempt}
+	}
+	a.openAlbum(al)
 }
 
 // closeAlbum leaves the open album for what opened it: the grid of albums,
