@@ -730,8 +730,8 @@ func (a *app) cardHeader(c *ui.Context) {
 				}
 			case exploreOpenMemories:
 				title = locales.ExploreOnThisDay()
-				if ex := &a.main.explore; ex.loaded && len(ex.memories) > 0 {
-					count = locales.CountMemories(len(ex.memories))
+				if ex := &a.main.explore; ex.loaded && ex.total > 0 {
+					count = locales.CountMemories(ex.total)
 				}
 			}
 		}

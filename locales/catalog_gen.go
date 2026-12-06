@@ -538,6 +538,16 @@ func (msgs Messages) AppUserYou() string {
 	return Catalog.Format(msgs.locale, "appUserYou", nil)
 }
 
+// BirthdayMemoryTitle says "{name}的生日"
+// in the language the app shows.
+func BirthdayMemoryTitle(name string) string { return In(i18n.Locale()).BirthdayMemoryTitle(name) }
+
+// BirthdayMemoryTitle says "{name}的生日"
+// in the language of msgs.
+func (msgs Messages) BirthdayMemoryTitle(name string) string {
+	return Catalog.Format(msgs.locale, "birthdayMemoryTitle", map[string]any{"name": name})
+}
+
 // CommonAlbums says "相册"
 // in the language the app shows.
 func CommonAlbums() string { return In(i18n.Locale()).CommonAlbums() }
@@ -806,6 +816,16 @@ func CommonUnfavorite() string { return In(i18n.Locale()).CommonUnfavorite() }
 // in the language of msgs.
 func (msgs Messages) CommonUnfavorite() string {
 	return Catalog.Format(msgs.locale, "commonUnfavorite", nil)
+}
+
+// CommonUnknown says "未知"
+// in the language the app shows.
+func CommonUnknown() string { return In(i18n.Locale()).CommonUnknown() }
+
+// CommonUnknown says "未知"
+// in the language of msgs.
+func (msgs Messages) CommonUnknown() string {
+	return Catalog.Format(msgs.locale, "commonUnknown", nil)
 }
 
 // CommonVideo says "视频"
@@ -1808,11 +1828,11 @@ func (msgs Messages) ExposureSeconds(value string) string {
 	return Catalog.Format(msgs.locale, "exposureSeconds", map[string]any{"value": value})
 }
 
-// ExploreMemoriesEmpty says "今天没有回忆"
+// ExploreMemoriesEmpty says "还没有回忆"
 // in the language the app shows.
 func ExploreMemoriesEmpty() string { return In(i18n.Locale()).ExploreMemoriesEmpty() }
 
-// ExploreMemoriesEmpty says "今天没有回忆"
+// ExploreMemoriesEmpty says "还没有回忆"
 // in the language of msgs.
 func (msgs Messages) ExploreMemoriesEmpty() string {
 	return Catalog.Format(msgs.locale, "exploreMemoriesEmpty", nil)
@@ -3260,6 +3280,16 @@ func ViewerPhotoUnavailable() string { return In(i18n.Locale()).ViewerPhotoUnava
 // in the language of msgs.
 func (msgs Messages) ViewerPhotoUnavailable() string {
 	return Catalog.Format(msgs.locale, "viewerPhotoUnavailable", nil)
+}
+
+// YearsAgo says "{years, plural, other {#年前}}"
+// in the language the app shows.
+func YearsAgo(years int) string { return In(i18n.Locale()).YearsAgo(years) }
+
+// YearsAgo says "{years, plural, other {#年前}}"
+// in the language of msgs.
+func (msgs Messages) YearsAgo(years int) string {
+	return Catalog.Format(msgs.locale, "yearsAgo", map[string]any{"years": years})
 }
 
 // YearTitle says "{year}年"
