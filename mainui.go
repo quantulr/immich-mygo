@@ -121,15 +121,29 @@ type feed struct {
 	list    ui.ListState
 }
 
+// peopleList is the people the search's people picker offers, and how
+// loading them went.
+type peopleList struct {
+	people  []*person
+	loading bool
+	loaded  bool
+	err     error
+	// attempt numbers the loads, so that one that finishes after a newer
+	// one started is dropped.
+	attempt int
+}
+
 // searchWidth is how wide the search field opens, and the panel of filter
 // conditions beneath it; searchFiltersH is how tall that panel grows, in
 // DIPs.
 const (
 	searchWidth    = 280
-	searchFiltersH = 238
-	// searchAlbumPickerH is how tall the panel grows with the album picker
-	// in place of the conditions.
-	searchAlbumPickerH = 336
+	searchFiltersH = 276
+	// searchPickerH is how tall the panel grows with the album picker in
+	// place of the conditions; searchPeoplePickerH is the taller one the
+	// people grid takes.
+	searchPickerH       = 336
+	searchPeoplePickerH = 412
 )
 
 // searchPickAlbum is the album row's way into the picker: a choice that
@@ -181,8 +195,18 @@ type searchState struct {
 	albumQuery         string
 	albumSearchPending bool
 	albumMulti         bool
-	mode               int
-	modeChosen         bool
+	// personIDs are the people the search asks for; personPicker shows the
+	// people in place of the conditions, personQuery narrows them by name,
+	// and personSearchPending asks the focus of its field until it has it.
+	// personMulti tells that a click adds a person to the choice rather
+	// than choosing them alone.
+	personIDs           []string
+	personPicker        bool
+	personQuery         string
+	personSearchPending bool
+	personMulti         bool
+	mode                int
+	modeChosen          bool
 }
 
 // searchResults is the page a search opens in place of the section: what it
@@ -351,9 +375,10 @@ type mainState struct {
 	avatar       *ui.Bitmap
 	avatarFailed bool
 	// search is the header's expandable search field, and results the page
-	// its searches open.
+	// its searches open. people are the people its people picker offers.
 	search  searchState
 	results searchResults
+	people  peopleList
 	// clipEnabled tells that the server searches images by meaning, as its
 	// machine learning does; without it, a search reads file names until
 	// the user chooses another way.
@@ -418,6 +443,7 @@ var (
 	forwardIcon     = svgIcon(`<path d="M6.2 3.5L10.7 8l-4.5 4.5"/><path d="M10.5 8h-7"/>`)
 	chevronDownIcon = svgIcon(`<path d="M4.2 6.3L8 10l3.8-3.7"/>`)
 	checkIcon       = svgIcon(`<path d="M3.3 8.4l3.1 3.1 6.3-7"/>`)
+	personIcon      = svgIcon(`<circle cx="8" cy="5.3" r="2.6"/><path d="M3.2 13.3a4.8 4.8 0 0 1 9.6 0"/>`)
 	selectIcon      = svgIcon(`<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><path d="M5.3 8.2l1.8 1.8 3.5-3.9"/>`)
 	copyIcon        = svgIcon(`<rect x="5.8" y="5.8" width="7.4" height="7.4" rx="1.3"/><path d="M4.6 10.2H4.1A1.5 1.5 0 0 1 2.6 8.7V4.1A1.5 1.5 0 0 1 4.1 2.6h4.6a1.5 1.5 0 0 1 1.5 1.5v.5"/>`)
 	minusIcon       = svgIcon(`<path d="M4 8h8"/>`)
@@ -1018,8 +1044,11 @@ func (a *app) searchFilters(c *ui.Context, anchor ui.Element) {
 		target := float32(0)
 		if s.filtersGrown {
 			target = searchFiltersH
-			if s.albumPicker {
-				target = searchAlbumPickerH
+			switch {
+			case s.albumPicker:
+				target = searchPickerH
+			case s.personPicker:
+				target = searchPeoplePickerH
 			}
 		}
 		h := panel.AnimateTo("grow", target, searchMotion)
@@ -1031,6 +1060,10 @@ func (a *app) searchFilters(c *ui.Context, anchor ui.Element) {
 				a.searchAlbumPicker(c)
 				return
 			}
+			if s.personPicker {
+				a.searchPersonPicker(c)
+				return
+			}
 			ui.Column(c).Gap(10).Padding(12).Children(func() {
 				ui.Row(c).Height(18).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, locales.SearchFilters()).FontSize(13).FontWeight(600).TextColor(t.Text)
@@ -1040,9 +1073,10 @@ func (a *app) searchFilters(c *ui.Context, anchor ui.Element) {
 				a.searchModeRow(c)
 				a.searchFilterRow(c, locales.SearchType(), &s.mediaType, locales.CommonAll(), locales.CommonPhotos(), locales.CommonVideos())
 				a.searchFilterRow(c, locales.SearchFavorite(), &s.favorite, locales.CommonAll(), locales.SearchFavorited(), locales.SearchNotFavorited())
+				a.searchPersonRow(c)
 				a.searchAlbumRow(c)
 				empty := strings.TrimSpace(s.query) == "" && s.mediaType == 0 && s.favorite == 0 &&
-					len(s.albumIDs) == 0 && !s.noAlbum
+					len(s.albumIDs) == 0 && !s.noAlbum && len(s.personIDs) == 0
 				ui.Row(c).Height(30).Children(func() {
 					ui.PrimaryButton(c, locales.CommonSearch()).Fill().Disabled(empty).OnClick(a.runSearch)
 				})
@@ -1058,6 +1092,9 @@ func (a *app) searchFilters(c *ui.Context, anchor ui.Element) {
 		s.albumPicker = false
 		s.albumQuery = ""
 		s.albumSearchPending = false
+		s.personPicker = false
+		s.personQuery = ""
+		s.personSearchPending = false
 		// The results keep the search field, which the page's back button
 		// closes instead.
 		if !a.main.results.open {
@@ -1380,6 +1417,237 @@ func (a *app) searchAlbumLabel() string {
 	return locales.CountAlbums(len(s.albumIDs))
 }
 
+// searchPersonRow is the people filter: any person, or the people chosen in
+// its picker.
+func (a *app) searchPersonRow(c *ui.Context) {
+	ui.Row(c.Key("search-persons")).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
+		a.glassRowLabel(c, locales.SearchPerson())
+		a.searchPersonSelect(c)
+	})
+}
+
+// searchPersonSelect is the people row's way into its picker, drawn on the
+// glass as the album drop-down is: a faint well that shows the choice.
+func (a *app) searchPersonSelect(c *ui.Context) {
+	s := &a.main.search
+	t := c.Theme()
+	well, _, _, hover, press := glassControlFaces(t)
+	b := ui.ButtonBase(c.Key("search-person-select")).Height(28).Padding(0, 10).
+		Radius(t.Space(2)).Grow(1).MinWidth(0).Background(well).
+		Label(locales.SearchFilterByPersons())
+	if b.Pressed() {
+		b.Background(press)
+	} else if b.Hovered() {
+		b.Background(hover)
+	}
+	b.Children(func() {
+		ui.Text(c, a.searchPersonLabel()).SingleLine().FontSize(13.5).TextColor(t.Text)
+		ui.Spacer(c)
+		ui.Icon(c, chevronDownIcon).Size(12, 12).TextColor(t.Text.Alpha(0.6))
+	})
+	if b.Clicked() {
+		s.personPicker = true
+		s.personQuery = ""
+		s.personSearchPending = true
+		a.loadPeopleIfNeeded()
+		c.After(0)
+	}
+}
+
+// searchPersonPicker shows the people in the panel in place of the
+// conditions, as a grid of faces with their names: a field narrows them by
+// name, and a switch chooses between one person and several. A click
+// chooses the person alone and returns to the conditions, or adds them to
+// the choice or takes them out when the switch is on.
+func (a *app) searchPersonPicker(c *ui.Context) {
+	s := &a.main.search
+	t := c.Theme()
+	well, pill, _, hover, press := glassControlFaces(t)
+	ui.Column(c).Gap(10).Padding(12).Fill().Children(func() {
+		ui.Row(c).Height(20).AlignItems(ui.Center).Gap(6).Children(func() {
+			back := ui.ButtonBase(c).Size(18, 18).Radius(4).Label(locales.SearchBackToFilters())
+			if back.Pressed() {
+				back.Background(press)
+			} else if back.Hovered() {
+				back.Background(hover)
+			}
+			back.Children(func() {
+				ui.Icon(c, backIcon).Size(14, 14).TextColor(t.Text.Alpha(0.7))
+			})
+			if back.Clicked() {
+				s.personPicker = false
+				s.personQuery = ""
+				s.personSearchPending = false
+				c.After(0)
+			}
+			ui.Text(c, locales.SearchChoosePersonTitle()).FontSize(13).FontWeight(600).TextColor(t.Text)
+			ui.Spacer(c)
+			if len(s.personIDs) > 0 {
+				clear := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label(locales.SearchClearPerson())
+				if clear.Pressed() {
+					clear.Background(press)
+				} else if clear.Hovered() {
+					clear.Background(hover)
+				}
+				clear.Children(func() { ui.Text(c, locales.CommonClear()).FontSize(12).TextColor(t.Text.Alpha(0.7)) })
+				if clear.Clicked() {
+					s.personIDs = nil
+				}
+			}
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, locales.SearchMultiSelect()).FontSize(12).TextColor(t.Text.Alpha(0.7))
+				multi := ui.Switch(c.Key("search-person-multi"), &s.personMulti).Label(locales.SearchMultiSelectPersons())
+				if multi.Changed() && !s.personMulti && len(s.personIDs) > 1 {
+					// Single-select keeps the person chosen last.
+					last := s.personIDs[len(s.personIDs)-1]
+					s.personIDs = []string{last}
+				}
+			})
+		})
+		field := ui.SearchField(c.Key("search-person-field"), &s.personQuery).
+			Height(28).Radius(t.Space(2)).Background(well).Border(0, ui.Transparent).
+			Placeholder(locales.SearchFilterPersons()).Label(locales.SearchFilterPersons())
+		if s.personSearchPending {
+			if field.Focused() {
+				s.personSearchPending = false
+			} else {
+				field.Focus()
+			}
+		}
+		f := &a.main.people
+		shown := a.filteredPeople()
+		if len(shown) == 0 {
+			msg := locales.SearchNoMatchingPersons()
+			switch {
+			case f.loading:
+				msg = locales.LoadingPeopleEllipsis()
+			case f.err != nil:
+				msg = locales.SearchPersonsFailed()
+			}
+			ui.Box(c).Grow(1).MinHeight(0).Center().Children(func() {
+				ui.Text(c, msg).FontSize(12.5).TextColor(t.TextMuted)
+			})
+			return
+		}
+		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+			ui.Grid(c).Columns(3).Gap(8).FillWidth().Children(func() {
+				for _, p := range shown {
+					a.searchPersonTile(c, p, pill, hover, press)
+				}
+			})
+		})
+	})
+}
+
+// searchPersonTile is one person of the picker's grid: their face, their
+// name beneath it, and a check over the people chosen. A click chooses
+// them alone, and closes the picker, or with multi-select adds them to the
+// choice, or takes them out.
+func (a *app) searchPersonTile(c *ui.Context, p *person, pill, hover, press ui.Color) {
+	s := &a.main.search
+	t := c.Theme()
+	chosen := slices.Contains(s.personIDs, p.ID)
+	tile := ui.ButtonBase(c.Key("search-person-" + p.ID)).FillWidth().Padding(4).
+		Radius(t.Space(2)).Gap(5).Label(personLabel(p))
+	switch {
+	case chosen:
+		tile.Background(pill)
+	case tile.Pressed():
+		tile.Background(press)
+	case tile.Hovered():
+		tile.Background(hover)
+	}
+	tile.Children(func() {
+		ui.Column(c).FillWidth().Gap(5).Children(func() {
+			face := ui.Box(c).FillWidth().AspectRatio(1).Radius(t.Space(1.5)).Clip().
+				Background(t.SurfaceHover)
+			a.loadPersonThumb(p, &a.main.people.attempt)
+			if p.Bm != nil {
+				face.Children(func() { ui.Image(c, p.Bm).Fill().Fit(ui.Cover) })
+			} else {
+				face.Center().Children(func() {
+					ui.Icon(c, personIcon).Size(20, 20).TextColor(t.TextMuted)
+				})
+			}
+			ui.Text(c, personLabel(p)).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
+				TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
+		})
+		if chosen {
+			ui.Box(c).Absolute().Right(4).Top(4).Size(18, 18).Radius(9).
+				Background(t.Accent).Center().IgnoreInput(true).Children(func() {
+				ui.Icon(c, checkIcon).Size(10, 10).TextColor(t.AccentText)
+			})
+		}
+	})
+	if tile.Clicked() {
+		if !s.personMulti {
+			s.personIDs = []string{p.ID}
+			s.personPicker = false
+			s.personQuery = ""
+			s.personSearchPending = false
+			c.After(0)
+			return
+		}
+		if i := slices.Index(s.personIDs, p.ID); i >= 0 {
+			s.personIDs = slices.Delete(s.personIDs, i, i+1)
+		} else {
+			s.personIDs = append(s.personIDs, p.ID)
+		}
+	}
+}
+
+// filteredPeople returns the people that the picker offers: those whose
+// name holds what its field asked for.
+func (a *app) filteredPeople() []*person {
+	people := a.main.people.people
+	q := strings.ToLower(strings.TrimSpace(a.main.search.personQuery))
+	if q == "" {
+		return people
+	}
+	shown := make([]*person, 0, len(people))
+	for _, p := range people {
+		if strings.Contains(strings.ToLower(p.Name), q) {
+			shown = append(shown, p)
+		}
+	}
+	return shown
+}
+
+// searchPersonLabel is what the person row shows: the people chosen, or
+// how many there are.
+func (a *app) searchPersonLabel() string {
+	s := &a.main.search
+	switch len(s.personIDs) {
+	case 0:
+		return locales.CommonAll()
+	case 1:
+		if name := a.personNameOf(s.personIDs[0]); name != "" {
+			return name
+		}
+		return locales.CountPersons(1)
+	}
+	return locales.CountPersons(len(s.personIDs))
+}
+
+// personNameOf returns what the picker calls the person, or "".
+func (a *app) personNameOf(id string) string {
+	for _, p := range a.main.people.people {
+		if p.ID == id {
+			return personLabel(p)
+		}
+	}
+	return ""
+}
+
+// personLabel is what a person is called: their name, or that they have
+// none yet.
+func personLabel(p *person) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return locales.SearchUnnamedPerson()
+}
+
 // glassRowLabel names a row of the filter panel. It is larger and darker
 // than secondary text, which the glass washes out.
 func (a *app) glassRowLabel(c *ui.Context, label string) {
@@ -1450,6 +1718,7 @@ func (a *app) clearFiltersButton(c *ui.Context) {
 	if b.Clicked() {
 		s.mediaType, s.favorite = 0, 0
 		s.albumIDs, s.noAlbum, s.albumName, s.albumPick = nil, false, "", ""
+		s.personIDs = nil
 	}
 }
 
@@ -3388,6 +3657,7 @@ func (a *app) runSearch() {
 		favorite:  s.favorite,
 		albums:    append([]string(nil), s.albumIDs...),
 		noAlbum:   s.noAlbum,
+		persons:   append([]string(nil), s.personIDs...),
 	}
 	if req.empty() {
 		return
@@ -3399,6 +3669,9 @@ func (a *app) runSearch() {
 	s.albumPicker = false
 	s.albumQuery = ""
 	s.albumSearchPending = false
+	s.personPicker = false
+	s.personQuery = ""
+	s.personSearchPending = false
 	r := &a.main.results
 	// The loads of the last search go on numbering, so that one finishing
 	// late is not taken for the new search's.
@@ -3680,6 +3953,45 @@ func (a *app) loadAlbums(f *feed) {
 	}()
 }
 
+// loadPeople loads the people the search's picker offers off the UI thread,
+// publishing them through app.update.
+func (a *app) loadPeople() {
+	f := &a.main.people
+	if f.loading || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	f.loading = true
+	f.err = nil
+	f.attempt++
+	attempt := f.attempt
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		people, err := fetchPeople(base, token)
+		a.update(func() {
+			if attempt != f.attempt {
+				return
+			}
+			f.loading = false
+			if err != nil {
+				f.err = err
+				return
+			}
+			f.loaded = true
+			f.people = people
+		})
+	}()
+}
+
+// loadPeopleIfNeeded loads the people the picker offers, unless they loaded
+// already, and asks again after a load that failed.
+func (a *app) loadPeopleIfNeeded() {
+	f := &a.main.people
+	if f.loading || f.loaded {
+		return
+	}
+	a.loadPeople()
+}
+
 // keepThumbs remembers the thumbnails a feed shows, so that the days that
 // replace them keep the pixels they already hold.
 func (a *app) keepThumbs(f *feed) {
@@ -3834,6 +4146,41 @@ func (a *app) loadThumbnail(p *photo, attempt *int) {
 			}
 			p.Bm = bm
 			a.thumbs.put(p)
+		})
+	}()
+}
+
+// loadPersonThumb loads one person's thumbnail, for the row that shows
+// them. Only a few thumbnails load at once; the rows the budget waits on
+// ask again on a later frame.
+func (a *app) loadPersonThumb(p *person, attempt *int) {
+	if p.Bm != nil || p.loading || p.failed || p.Thumb == "" {
+		return
+	}
+	if a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	select {
+	case thumbLoads <- struct{}{}:
+	default:
+		return
+	}
+	p.loading = true
+	current := *attempt
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		defer func() { <-thumbLoads }()
+		bm, err := fetchPersonThumbnail(base, token, p.ID)
+		a.update(func() {
+			p.loading = false
+			if current != *attempt {
+				return
+			}
+			if err != nil {
+				p.failed = true
+				return
+			}
+			p.Bm = bm
 		})
 	}()
 }

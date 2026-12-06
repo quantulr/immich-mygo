@@ -117,6 +117,20 @@ type album struct {
 	menuOpen bool
 }
 
+// person is someone the server's face recognition knows, and the thumbnail
+// of their face once it loads.
+type person struct {
+	ID   string
+	Name string
+	// Thumb is the server's thumbnail of the person, or "" when it has none.
+	Thumb string
+	Bm    *ui.Bitmap
+	// loading tells a thumbnail is on its way; failed that it did not come,
+	// so that the row does not ask again.
+	loading bool
+	failed  bool
+}
+
 // timelineSource is whose assets a timeline shows: the user's, their
 // favorites, or an album's.
 type timelineSource struct {
@@ -316,15 +330,16 @@ type searchRequest struct {
 	mediaType int
 	favorite  int
 	// albums are the albums the search asks for; noAlbum asks for the assets
-	// that no album holds instead.
+	// that no album holds instead. persons are the people it asks for.
 	albums  []string
 	noAlbum bool
+	persons []string
 }
 
 // empty tells that a search asks for nothing: no words and no condition.
 func (r searchRequest) empty() bool {
 	return strings.TrimSpace(r.text) == "" && r.mediaType == 0 && r.favorite == 0 &&
-		len(r.albums) == 0 && !r.noAlbum
+		len(r.albums) == 0 && !r.noAlbum && len(r.persons) == 0
 }
 
 // fetchClipEnabled tells whether the server searches images by meaning, as
@@ -362,6 +377,7 @@ func fetchSearchPage(base, token string, req searchRequest, page int) (photos []
 	}
 	typ, favorite, visibility := searchParams(req)
 	albumIDs, notInAlbum := searchAlbumParams(req)
+	personIDs := searchPersonParams(req)
 	size := searchPageSize
 	if req.mode == searchSmart && req.text != "" {
 		query := req.text
@@ -374,6 +390,7 @@ func fetchSearchPage(base, token string, req searchRequest, page int) (photos []
 			Visibility:   visibility,
 			AlbumIds:     albumIDs,
 			IsNotInAlbum: notInAlbum,
+			PersonIds:    personIDs,
 		})
 		if err != nil {
 			return nil, 0, 0, requestError(err)
@@ -395,6 +412,7 @@ func fetchSearchPage(base, token string, req searchRequest, page int) (photos []
 		Visibility:   visibility,
 		AlbumIds:     albumIDs,
 		IsNotInAlbum: notInAlbum,
+		PersonIds:    personIDs,
 	}
 	order := immichapi.AssetOrderDesc
 	dto.Order = &order
@@ -463,6 +481,26 @@ func searchAlbumParams(req searchRequest) (ids *[]uuid.UUID, notInAlbum *bool) {
 		return nil, nil
 	}
 	return &chosen, nil
+}
+
+// searchPersonParams is the people condition of a search: the IDs of the
+// people it asks for, left out when the condition is all.
+func searchPersonParams(req searchRequest) *[]uuid.UUID {
+	if len(req.persons) == 0 {
+		return nil
+	}
+	chosen := make([]uuid.UUID, 0, len(req.persons))
+	for _, raw := range req.persons {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		chosen = append(chosen, id)
+	}
+	if len(chosen) == 0 {
+		return nil
+	}
+	return &chosen
 }
 
 // searchPageAssets turns a page of the server's search into the photos of
@@ -555,6 +593,57 @@ func fetchAlbums(base, token string) ([]*album, error) {
 	return albums, nil
 }
 
+// fetchPeople returns the people the server's face recognition knows, those
+// with a name first, in name order.
+func fetchPeople(base, token string) ([]*person, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	client, err := immichClient(base, token)
+	if err != nil {
+		return nil, err
+	}
+	size, page := 1000, 1
+	var people []*person
+	for {
+		params := &immichapi.GetAllPeopleParams{Page: &page, Size: &size}
+		resp, err := client.GetAllPeopleWithResponse(ctx, params)
+		if err != nil {
+			return nil, requestError(err)
+		}
+		if err := statusErr(resp.StatusCode(), resp.Status(),
+			locales.ErrNoPeople()); err != nil {
+			return nil, err
+		}
+		if resp.JSON200 == nil {
+			return nil, errors.New(locales.ErrServerNoPeople())
+		}
+		for _, d := range resp.JSON200.People {
+			people = append(people, &person{
+				ID:    d.Id.String(),
+				Name:  d.Name,
+				Thumb: d.ThumbnailPath,
+			})
+		}
+		if resp.JSON200.HasNextPage == nil || !*resp.JSON200.HasNextPage {
+			break
+		}
+		page++
+	}
+	// The people who have a name lead, in it; the others keep the server's
+	// order after them.
+	sort.SliceStable(people, func(i, j int) bool {
+		if people[i].Name == "" {
+			return false
+		}
+		if people[j].Name == "" {
+			return true
+		}
+		return strings.ToLower(people[i].Name) < strings.ToLower(people[j].Name)
+	})
+	return people, nil
+}
+
 // fetchAvatar returns the profile image of a user.
 func fetchAvatar(base, token, id string) (*ui.Bitmap, error) {
 	userID, err := uuid.Parse(id)
@@ -578,6 +667,34 @@ func fetchAvatar(base, token, id string) (*ui.Bitmap, error) {
 	bm, err := ui.DecodeBitmap(resp.Body)
 	if err != nil {
 		return nil, errors.New(locales.ErrAvatarRead(err.Error()))
+	}
+	return bm, nil
+}
+
+// fetchPersonThumbnail returns the thumbnail of a person's face.
+func fetchPersonThumbnail(base, token, id string) (*ui.Bitmap, error) {
+	personID, err := uuid.Parse(id)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	client, err := immichClient(base, token)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.GetPersonThumbnailWithResponse(ctx, personID)
+	if err != nil {
+		return nil, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(),
+		locales.ErrNotFoundOf(locales.MediaThumbnail())); err != nil {
+		return nil, err
+	}
+	bm, err := ui.DecodeBitmap(resp.Body)
+	if err != nil {
+		return nil, errors.New(locales.ErrReadOf(locales.MediaThumbnail(), err.Error()))
 	}
 	return bm, nil
 }
