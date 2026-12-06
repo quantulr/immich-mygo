@@ -128,6 +128,11 @@ const (
 	memoryFetchSize = 250
 )
 
+// memoriesFilterMotion is how the memories page's filter panel comes and
+// goes: it fades in as it grows out of its button's corner, and goes the
+// same way, a little quicker.
+var memoriesFilterMotion = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.CubicBezier(0.25, 1, 0.5, 1)}
+
 // fetchMemories reads the account's memories and how many there are, as the
 // Immich web client reads them: the newest memoryFetchSize, in order, over
 // all dates and types, and the count of them all. The upcoming ones come
@@ -304,8 +309,18 @@ func (a *app) memoriesFilterControl(c *ui.Context) {
 		ex.filtersOpen = !ex.filtersOpen
 	}
 	ui.PopoverBase(c, b, &ex.filtersOpen, func(panel ui.Element) {
+		// It comes in and goes by scale and fade, from the corner it is
+		// attached by, never a blur: MyGo paints a blurred element into a
+		// layer of its own, where the glass would read an empty backdrop.
 		panel.AttachTo(b, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(6, 0, 0, 0).
-			Width(280).Clip().Radius(14).Padding(14).Material(glass.Glass{})
+			Width(280).Clip().Radius(14).Padding(14).Material(glass.Glass{}).
+			TransformOrigin(1, 0).
+			Transition(ui.ElementTransition{
+				Animation:    &memoriesFilterMotion,
+				Enter:        &ui.Motion{Scale: 0.96, Y: -4},
+				Exit:         &ui.Motion{Scale: 0.96, Y: -4},
+				ExitDuration: 110 * time.Millisecond,
+			})
 		panel.Children(func() {
 			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(t.Text)
