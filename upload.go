@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"immich-mygo/immichapi"
+	"immich-mygo/locales"
 )
 
 // uploadTimeout is how long one file may take to reach the server: an
@@ -50,10 +50,10 @@ func (a *app) beginAlbumUpload(al *album) {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      parent,
-			Title:       "上传到「" + name + "」",
-			ButtonLabel: "上传",
+			Title:       locales.UploadToAlbum(name),
+			ButtonLabel: locales.UploadButton(),
 			Filters: []mygo.FileFilter{
-				{Name: "照片与视频", MIMETypes: []string{"image/*", "video/*"}},
+				{Name: locales.UploadPhotosAndVideos(), MIMETypes: []string{"image/*", "video/*"}},
 			},
 			Multiple: true,
 		})
@@ -64,7 +64,7 @@ func (a *app) beginAlbumUpload(al *album) {
 				}
 				u.busy = false
 				u.adding = false
-				a.notice = "无法打开文件选择器：" + err.Error()
+				a.notice = locales.FilePickerFailed(err.Error())
 			})
 			return
 		}
@@ -153,7 +153,7 @@ func (a *app) beginAlbumUpload(al *album) {
 				case inTrash:
 					f.status = uploadTrashed
 					f.sent = f.size
-					f.err = "已在回收站，请先恢复后再添加"
+					f.err = locales.UploadInTrash()
 				case duplicate:
 					// The server held the file already: the album took
 					// that copy, which was not uploaded again.
@@ -210,15 +210,15 @@ func (a *app) beginAlbumUpload(al *album) {
 func uploadAsset(base, token, path string, progress func(sent, total int64)) (id string, duplicate, inTrash bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false, false, fmt.Errorf("无法读取文件：%v", err)
+		return "", false, false, errors.New(locales.ErrUploadRead(err.Error()))
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", false, false, fmt.Errorf("无法读取文件：%v", err)
+		return "", false, false, errors.New(locales.ErrUploadRead(err.Error()))
 	}
 	if info.IsDir() {
-		return "", false, false, errors.New("不能上传文件夹")
+		return "", false, false, errors.New(locales.ErrUploadFolder())
 	}
 	client, err := immichClientTimeout(base, token, uploadTimeout)
 	if err != nil {
@@ -250,7 +250,7 @@ func uploadAsset(base, token, path string, progress func(sent, total int64)) (id
 			id, status = resp.JSON200.Id.String(), resp.JSON200.Status
 		}
 		if id == "" {
-			return "", false, false, errors.New("服务器没有返回资源编号")
+			return "", false, false, errors.New(locales.ErrUploadNoAssetID())
 		}
 		if status == immichapi.AssetMediaStatusDuplicate {
 			return id, true, assetInTrash(client, id), nil
@@ -259,9 +259,9 @@ func uploadAsset(base, token, path string, progress func(sent, total int64)) (id
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return "", false, false, errSessionExpired
 	case http.StatusRequestEntityTooLarge:
-		return "", false, false, errors.New("文件太大，服务器拒绝了上传")
+		return "", false, false, errors.New(locales.ErrUploadTooLarge())
 	default:
-		return "", false, false, fmt.Errorf("服务器返回了 %s", resp.Status())
+		return "", false, false, errors.New(locales.ErrServerStatus(resp.Status()))
 	}
 }
 
@@ -341,33 +341,33 @@ func uploadNotice(name string, uploaded, failed, trashed int, res albumAddResult
 	if uploaded == 0 {
 		switch {
 		case firstErr != nil:
-			notice := "上传失败：" + firstErr.Error()
+			notice := locales.UploadFailedDetail(firstErr.Error())
 			if trashed > 0 {
-				notice += fmt.Sprintf("；%d 项已在回收站", trashed)
+				notice += locales.UploadInTrashSuffix(trashed)
 			}
 			return notice
 		case trashed > 0:
-			return fmt.Sprintf("%d 项已在回收站，请先恢复后再添加", trashed)
+			return locales.UploadInTrashCount(trashed)
 		default:
-			return "没有文件上传成功"
+			return locales.UploadFailedNone()
 		}
 	}
 	if addErr != nil {
-		notice := fmt.Sprintf("已上传 %d 项，但添加到相册失败：%v", uploaded, addErr)
+		notice := locales.UploadAddFailed(uploaded, addErr.Error())
 		if failed > 0 {
-			notice += fmt.Sprintf("；%d 项上传失败", failed)
+			notice += locales.UploadFailedCountSuffix(failed)
 		}
 		if trashed > 0 {
-			notice += fmt.Sprintf("；%d 项已在回收站", trashed)
+			notice += locales.UploadInTrashSuffix(trashed)
 		}
 		return notice
 	}
 	notice := albumAddNotice(name, res, uploaded)
 	if failed > 0 {
-		notice += fmt.Sprintf("；%d 项上传失败", failed)
+		notice += locales.UploadFailedCountSuffix(failed)
 	}
 	if trashed > 0 {
-		notice += fmt.Sprintf("；%d 项已在回收站，未添加到相册", trashed)
+		notice += locales.UploadInTrashNotAddedSuffix(trashed)
 	}
 	return notice
 }

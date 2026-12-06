@@ -15,6 +15,8 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
+
+	"immich-mygo/locales"
 )
 
 // sidebarWidth is how wide the sidebar opens, in DIPs.
@@ -87,11 +89,11 @@ const (
 func (s section) title() string {
 	switch s {
 	case sectionFavorites:
-		return "收藏"
+		return locales.CommonFavorites()
 	case sectionAlbums:
-		return "相册"
+		return locales.CommonAlbums()
 	default:
-		return "照片"
+		return locales.CommonPhotos()
 	}
 }
 
@@ -537,7 +539,7 @@ func (a *app) mainSidebar(c *ui.Context) {
 			ui.Text(c, serverName(a.login.serverURL)).FontSize(11).TextColor(t.TextMuted).
 				SingleLine().Ellipsis("…")
 		})
-		a.iconButton(c, sidebarIcon, "隐藏边栏", a.toggleSidebar)
+		a.iconButton(c, sidebarIcon, locales.AppHideSidebar(), a.toggleSidebar)
 	})
 	ui.Column(c).Gap(2).Margin(8, 0, 0, 0).Children(func() {
 		a.sideSection(c, sectionPhotos, photosIcon)
@@ -585,7 +587,7 @@ func (a *app) sideSection(c *ui.Context, s section, icon *ui.SVG) {
 // sideUser shows who is signed in, and signs them out.
 func (a *app) sideUser(c *ui.Context) {
 	t := c.Theme()
-	name, email := "你", ""
+	name, email := locales.AppUserYou(), ""
 	if a.login.user != nil {
 		if a.login.user.Name != "" {
 			name = a.login.user.Name
@@ -596,7 +598,7 @@ func (a *app) sideUser(c *ui.Context) {
 		avatar := ui.Box(c).Size(28, 28).Radius(14).Clip().Center()
 		if bm := a.main.avatar; bm != nil {
 			avatar.Children(func() {
-				ui.Image(c, bm).Fill().Fit(ui.Cover).Label("头像")
+				ui.Image(c, bm).Fill().Fit(ui.Cover).Label(locales.AppAvatar())
 			})
 		} else {
 			avatar.Background(t.Accent).Children(func() {
@@ -609,8 +611,8 @@ func (a *app) sideUser(c *ui.Context) {
 				ui.Text(c, email).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 			}
 		})
-		a.iconButton(c, settingsIcon, "设置", a.openSettings)
-		b := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Label("退出登录").Tooltip("退出登录")
+		a.iconButton(c, settingsIcon, locales.CommonSettings(), a.openSettings)
+		b := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Label(locales.AppSignOut()).Tooltip(locales.AppSignOut())
 		if b.Pressed() {
 			b.Background(t.SurfacePressed)
 		} else if b.Hovered() {
@@ -646,7 +648,7 @@ func (a *app) cardHeader(c *ui.Context) {
 		if p < 0.5 {
 			ui.Row(c).Absolute().Left(6).Top(0).Bottom(0).AlignItems(ui.Center).
 				Opacity(1 - 2*p).Children(func() {
-				a.iconButton(c, sidebarIcon, "显示边栏", a.toggleSidebar)
+				a.iconButton(c, sidebarIcon, locales.AppShowSidebar(), a.toggleSidebar)
 			})
 		}
 		title := a.main.section.title()
@@ -654,31 +656,31 @@ func (a *app) cardHeader(c *ui.Context) {
 		pickerOpen := a.pickingForAlbum()
 		switch {
 		case pickerOpen:
-			a.iconButton(c, backIcon, "取消添加", a.cancelAlbumPick)
-			title = "选择照片"
+			a.iconButton(c, backIcon, locales.AppCancelAdd(), a.cancelAlbumPick)
+			title = locales.AppPickPhotos()
 		case viewerOpen:
-			back := "返回时间线"
+			back := locales.AppBackTimeline()
 			if viewer.feed == &a.main.results.feed {
-				back = "返回搜索结果"
+				back = locales.AppBackResults()
 			}
 			a.iconButton(c, backIcon, back, a.closeViewer)
 			title, week = a.viewerCaption()
 			count = a.viewerCounter()
 		case albumOpen:
-			back := "返回相册"
+			back := locales.AppBackAlbum()
 			if a.main.albumBack != nil {
-				back = "返回图片"
+				back = locales.AppBackPhoto()
 			}
 			a.iconButton(c, backIcon, back, a.closeAlbum)
 			title = album.Name
 			if n := a.albumCount(); n > 0 {
-				count = fmt.Sprintf("%d 项", n)
+				count = locales.CountItems(n)
 			}
 		case resultsOpen:
-			a.iconButton(c, backIcon, "返回", a.closeSearch)
-			title = "搜索"
+			a.iconButton(c, backIcon, locales.AppBack(), a.closeSearch)
+			title = locales.CommonSearch()
 			if n := a.main.results.total; n > 0 {
-				count = fmt.Sprintf("%d 项", n)
+				count = locales.CountItems(n)
 			}
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(600).
@@ -696,14 +698,14 @@ func (a *app) cardHeader(c *ui.Context) {
 			// The page loads: the body keeps what it showed or shows
 			// its own loading state, and the title bar tells it too.
 			loading.BouncingDots(c, loading.Options{Size: 12, Color: t.TextMuted}).
-				Label("正在刷新")
+				Label(locales.AppRefreshing())
 		}
 		ui.Spacer(c)
 		if albumOpen && !pickerOpen {
 			// An open album takes more photos: from the library, chosen on
 			// its own timeline, and from the disk.
-			a.iconButton(c, addPhotosIcon, "添加图片", func() { a.beginAlbumAdd(album) })
-			a.iconButton(c, uploadIcon, "上传图片", func() { a.beginAlbumUpload(album) })
+			a.iconButton(c, addPhotosIcon, locales.AppAddPhotos(), func() { a.beginAlbumAdd(album) })
+			a.iconButton(c, uploadIcon, locales.AppUploadPhotos(), func() { a.beginAlbumUpload(album) })
 		}
 		if !pickerOpen {
 			a.searchControl(c)
@@ -742,19 +744,19 @@ func (a *app) refreshing() bool {
 func (a *app) uploadStatusButton(c *ui.Context) ui.Element {
 	t := c.Theme()
 	u := &a.main.upload
-	tip := "显示任务列表"
+	tip := locales.AppShowTaskList()
 	if u.open {
-		tip = "隐藏任务列表"
+		tip = locales.AppHideTaskList()
 	}
-	words := fmt.Sprintf("上传任务 %d", len(u.files))
+	words := locales.UploadTaskCount(len(u.files))
 	switch {
 	case u.adding:
-		words = "正在添加到相册"
+		words = locales.AddingToAlbum()
 	case u.busy:
-		words = fmt.Sprintf("正在上传 %d/%d", u.done, u.total)
+		words = locales.UploadProgressCount(u.done, u.total)
 	}
 	b := ui.ButtonBase(c.Key("upload-tasks-button")).Height(22).
-		Padding(0, 6).Gap(6).Radius(6).Label(words + "，" + tip).Tooltip(tip)
+		Padding(0, 6).Gap(6).Radius(6).Label(locales.LabelWithTip(words, tip)).Tooltip(tip)
 	b.AlignItems(ui.Center)
 	switch {
 	case b.Pressed():
@@ -767,7 +769,7 @@ func (a *app) uploadStatusButton(c *ui.Context) ui.Element {
 	b.Children(func() {
 		switch {
 		case u.busy:
-			ui.Spinner(c).Size(11, 11).Label("正在上传")
+			ui.Spinner(c).Size(11, 11).Label(locales.UploadUploading())
 		case u.summaryErr:
 			ui.Icon(c, errorIcon).Size(12, 12).TextColor(t.Danger)
 		case u.summaryWarn:
@@ -841,10 +843,10 @@ func (a *app) timelineShown() bool {
 func (a *app) selectButton(c *ui.Context) {
 	t := c.Theme()
 	if !a.main.selection.on {
-		a.iconButton(c, selectIcon, "选择照片", a.beginSelect)
+		a.iconButton(c, selectIcon, locales.AppPickPhotos(), a.beginSelect)
 		return
 	}
-	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label("完成选择").Tooltip("完成选择")
+	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(locales.AppDoneSelecting()).Tooltip(locales.AppDoneSelecting())
 	switch {
 	case b.Pressed():
 		b.Background(t.Accent.Alpha(0.26))
@@ -879,15 +881,15 @@ func (a *app) windowControls(c *ui.Context, win *mygo.Window) {
 
 // controlButtons are the window controls' three buttons.
 func (a *app) controlButtons(c *ui.Context, t *ui.Theme, win *mygo.Window) {
-	minimize := a.controlButton(c, t, minimizeIcon, "最小化")
+	minimize := a.controlButton(c, t, minimizeIcon, locales.AppMinimize())
 	if minimize.Clicked() && win != nil {
 		win.Minimize()
 	}
 
 	maximized := win != nil && win.IsMaximized()
-	icon, label := maximizeIcon, "最大化"
+	icon, label := maximizeIcon, locales.AppMaximize()
 	if maximized {
-		icon, label = restoreIcon, "还原"
+		icon, label = restoreIcon, locales.AppRestore()
 	}
 	maximize := a.controlButton(c, t, icon, label)
 	// The system's maximize button for the pointer, which brings Windows
@@ -901,7 +903,7 @@ func (a *app) controlButtons(c *ui.Context, t *ui.Theme, win *mygo.Window) {
 		}
 	}
 
-	close := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label("关闭窗口").Tooltip("关闭窗口")
+	close := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(locales.AppCloseWindow()).Tooltip(locales.AppCloseWindow())
 	fg := t.TextMuted
 	if close.Hovered() || close.Pressed() {
 		close.Background(t.Danger)
@@ -926,7 +928,7 @@ func (a *app) searchControl(c *ui.Context) {
 	row.Width(28 + (searchWidth-28)*progress).Children(func() {
 		if !s.open && progress < 0.01 {
 			b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().
-				Label("搜索").Tooltip("搜索照片")
+				Label(locales.CommonSearch()).Tooltip(locales.AppSearchPhotos())
 			if b.Pressed() {
 				b.Background(t.SurfacePressed)
 			} else if b.Hovered() {
@@ -943,7 +945,7 @@ func (a *app) searchControl(c *ui.Context) {
 			return
 		}
 		field := ui.SearchField(c.Key("header-search-field"), &s.query).Grow(1).MinWidth(0).
-			Placeholder("搜索照片").Label("搜索照片").Radius(14)
+			Placeholder(locales.AppSearchPhotos()).Label(locales.AppSearchPhotos()).Radius(14)
 		// The field asks for the focus each frame until it has it: the
 		// frames before the click's own rebuild may build it before it
 		// exists to take it.
@@ -1031,18 +1033,18 @@ func (a *app) searchFilters(c *ui.Context, anchor ui.Element) {
 			}
 			ui.Column(c).Gap(10).Padding(12).Children(func() {
 				ui.Row(c).Height(18).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "筛选条件").FontSize(13).FontWeight(600).TextColor(t.Text)
+					ui.Text(c, locales.SearchFilters()).FontSize(13).FontWeight(600).TextColor(t.Text)
 					ui.Spacer(c)
 					a.clearFiltersButton(c)
 				})
 				a.searchModeRow(c)
-				a.searchFilterRow(c, "类型", &s.mediaType, "全部", "照片", "视频")
-				a.searchFilterRow(c, "收藏", &s.favorite, "全部", "已收藏", "未收藏")
+				a.searchFilterRow(c, locales.SearchType(), &s.mediaType, locales.CommonAll(), locales.CommonPhotos(), locales.CommonVideos())
+				a.searchFilterRow(c, locales.SearchFavorite(), &s.favorite, locales.CommonAll(), locales.SearchFavorited(), locales.SearchNotFavorited())
 				a.searchAlbumRow(c)
 				empty := strings.TrimSpace(s.query) == "" && s.mediaType == 0 && s.favorite == 0 &&
 					len(s.albumIDs) == 0 && !s.noAlbum
 				ui.Row(c).Height(30).Children(func() {
-					ui.PrimaryButton(c, "搜索").Fill().Disabled(empty).OnClick(a.runSearch)
+					ui.PrimaryButton(c, locales.CommonSearch()).Fill().Disabled(empty).OnClick(a.runSearch)
 				})
 			})
 		})
@@ -1071,7 +1073,7 @@ func (a *app) searchFilterRow(c *ui.Context, label string, selected *int, choice
 	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
 		a.glassRowLabel(c, label)
 		glassSegmented(c, selected, choices...).Grow(1).MinWidth(0).
-			Label("按" + label + "筛选")
+			Label(locales.SearchFilterBy(label))
 	})
 }
 
@@ -1080,9 +1082,9 @@ func (a *app) searchFilterRow(c *ui.Context, label string, selected *int, choice
 func (a *app) searchModeRow(c *ui.Context) {
 	s := &a.main.search
 	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
-		a.glassRowLabel(c, "方式")
-		seg := glassSegmented(c, &s.mode, "智能", "文件名", "OCR").Grow(1).MinWidth(0).
-			Label("选择搜索方式")
+		a.glassRowLabel(c, locales.SearchMethod())
+		seg := glassSegmented(c, &s.mode, locales.SearchSmart(), locales.SearchFilename(), locales.SearchOCR()).Grow(1).MinWidth(0).
+			Label(locales.SearchChooseMethod())
 		if seg.Changed() {
 			s.modeChosen = true
 		}
@@ -1093,7 +1095,7 @@ func (a *app) searchModeRow(c *ui.Context) {
 // assets that no album holds.
 func (a *app) searchAlbumRow(c *ui.Context) {
 	ui.Row(c.Key("search-albums")).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
-		a.glassRowLabel(c, "相册")
+		a.glassRowLabel(c, locales.SearchAlbum())
 		a.searchAlbumSelect(c)
 	})
 }
@@ -1108,7 +1110,7 @@ func (a *app) searchAlbumSelect(c *ui.Context) {
 	well, pill, _, hover, press := glassControlFaces(t)
 	sel := ui.SelectBase(c, &s.albumPick)
 	trigger := sel.Trigger.Height(28).Padding(0, 10).Radius(t.Space(2)).
-		Grow(1).MinWidth(0).Background(well).Label("按相册筛选")
+		Grow(1).MinWidth(0).Background(well).Label(locales.SearchFilterByAlbum())
 	if trigger.Pressed() {
 		trigger.Background(press)
 	} else if trigger.Hovered() {
@@ -1123,9 +1125,9 @@ func (a *app) searchAlbumSelect(c *ui.Context) {
 		panel.Padding(4).Height(3*27 + 8).Radius(12).Clip().Material(glass.Glass{}).
 			Children(func() {
 				ui.Column(c).Gap(1).FillWidth().Children(func() {
-					a.searchAlbumItem(c, sel, "", "全部", pill)
-					a.searchAlbumItem(c, sel, searchNoAlbum, "不在任何相册中", pill)
-					a.searchAlbumItem(c, sel, searchPickAlbum, "选择相册…", pill)
+					a.searchAlbumItem(c, sel, "", locales.CommonAll(), pill)
+					a.searchAlbumItem(c, sel, searchNoAlbum, locales.SearchNoAlbum(), pill)
+					a.searchAlbumItem(c, sel, searchPickAlbum, locales.SearchChooseAlbum(), pill)
 				})
 			})
 	})
@@ -1184,7 +1186,7 @@ func (a *app) searchAlbumPicker(c *ui.Context) {
 	well, pill, _, hover, press := glassControlFaces(t)
 	ui.Column(c).Gap(10).Padding(12).Fill().Children(func() {
 		ui.Row(c).Height(20).AlignItems(ui.Center).Gap(6).Children(func() {
-			back := ui.ButtonBase(c).Size(18, 18).Radius(4).Label("返回筛选条件")
+			back := ui.ButtonBase(c).Size(18, 18).Radius(4).Label(locales.SearchBackToFilters())
 			if back.Pressed() {
 				back.Background(press)
 			} else if back.Hovered() {
@@ -1199,23 +1201,23 @@ func (a *app) searchAlbumPicker(c *ui.Context) {
 				s.albumSearchPending = false
 				c.After(0)
 			}
-			ui.Text(c, "选择相册").FontSize(13).FontWeight(600).TextColor(t.Text)
+			ui.Text(c, locales.SearchChooseAlbumTitle()).FontSize(13).FontWeight(600).TextColor(t.Text)
 			ui.Spacer(c)
 			if len(s.albumIDs) > 0 || s.noAlbum {
-				clear := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label("清除相册选择")
+				clear := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label(locales.SearchClearAlbum())
 				if clear.Pressed() {
 					clear.Background(press)
 				} else if clear.Hovered() {
 					clear.Background(hover)
 				}
-				clear.Children(func() { ui.Text(c, "清除").FontSize(12).TextColor(t.Text.Alpha(0.7)) })
+				clear.Children(func() { ui.Text(c, locales.CommonClear()).FontSize(12).TextColor(t.Text.Alpha(0.7)) })
 				if clear.Clicked() {
 					s.albumIDs, s.noAlbum, s.albumName, s.albumPick = nil, false, "", ""
 				}
 			}
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "多选").FontSize(12).TextColor(t.Text.Alpha(0.7))
-				multi := ui.Switch(c.Key("search-album-multi"), &s.albumMulti).Label("多选相册")
+				ui.Text(c, locales.SearchMultiSelect()).FontSize(12).TextColor(t.Text.Alpha(0.7))
+				multi := ui.Switch(c.Key("search-album-multi"), &s.albumMulti).Label(locales.SearchMultiSelectAlbums())
 				if multi.Changed() {
 					switch {
 					case !s.albumMulti && len(s.albumIDs) > 1:
@@ -1234,7 +1236,7 @@ func (a *app) searchAlbumPicker(c *ui.Context) {
 		})
 		field := ui.SearchField(c.Key("search-album-field"), &s.albumQuery).
 			Height(28).Radius(t.Space(2)).Background(well).Border(0, ui.Transparent).
-			Placeholder("筛选相册").Label("筛选相册")
+			Placeholder(locales.SearchFilterAlbums()).Label(locales.SearchFilterAlbums())
 		if s.albumSearchPending {
 			if field.Focused() {
 				s.albumSearchPending = false
@@ -1244,12 +1246,12 @@ func (a *app) searchAlbumPicker(c *ui.Context) {
 		}
 		shown := a.filteredAlbums()
 		if len(shown) == 0 {
-			msg := "没有匹配的相册"
+			msg := locales.SearchNoMatchingAlbums()
 			switch {
 			case a.main.albums.loading:
-				msg = "正在加载相册…"
+				msg = locales.LoadingAlbumsEllipsis()
 			case a.main.albums.err != nil:
-				msg = "无法加载相册"
+				msg = locales.SearchAlbumsFailed()
 			}
 			ui.Box(c).Grow(1).MinHeight(0).Center().Children(func() {
 				ui.Text(c, msg).FontSize(12.5).TextColor(t.TextMuted)
@@ -1367,15 +1369,15 @@ func (a *app) searchAlbumLabel() string {
 	s := &a.main.search
 	switch {
 	case s.noAlbum:
-		return "不在任何相册中"
+		return locales.SearchNoAlbum()
 	case len(s.albumIDs) == 0:
-		return "全部"
+		return locales.CommonAll()
 	case len(s.albumIDs) == 1 && s.albumName != "":
 		return s.albumName
 	case len(s.albumIDs) == 1:
-		return "1 个相册"
+		return locales.CountAlbums(1)
 	}
-	return fmt.Sprintf("%d 个相册", len(s.albumIDs))
+	return locales.CountAlbums(len(s.albumIDs))
 }
 
 // glassRowLabel names a row of the filter panel. It is larger and darker
@@ -1438,13 +1440,13 @@ func (a *app) clearFiltersButton(c *ui.Context) {
 	s := &a.main.search
 	t := c.Theme()
 	_, _, _, hover, press := glassControlFaces(t)
-	b := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label("清除筛选")
+	b := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label(locales.CommonClearFilters())
 	if b.Pressed() {
 		b.Background(press)
 	} else if b.Hovered() {
 		b.Background(hover)
 	}
-	b.Children(func() { ui.Text(c, "清除").FontSize(12).TextColor(t.Text.Alpha(0.7)) })
+	b.Children(func() { ui.Text(c, locales.CommonClear()).FontSize(12).TextColor(t.Text.Alpha(0.7)) })
 	if b.Clicked() {
 		s.mediaType, s.favorite = 0, 0
 		s.albumIDs, s.noAlbum, s.albumName, s.albumPick = nil, false, "", ""
@@ -1499,35 +1501,35 @@ func (a *app) sectionBody(c *ui.Context) {
 	f := a.main.current()
 	switch {
 	case f.err != nil:
-		title, action, fn := "加载失败", "重试", a.refreshSection
+		title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.refreshSection
 		if errors.Is(f.err, errSessionExpired) {
-			title, action, fn = "登录已过期", "重新登录", a.signOut
+			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
 		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
 	case !f.loaded && !f.loading:
-		a.emptyState(c, photosIcon, "还没有内容", "", "刷新", a.refreshSection)
+		a.emptyState(c, photosIcon, locales.EmptyNothing(), "", locales.CommonRefresh(), a.refreshSection)
 	case !f.loaded:
 		a.loadingState(c)
 	case a.main.section == sectionAlbums:
 		if a.main.albumOpen != nil {
 			if len(f.days) == 0 {
-				a.emptyState(c, albumsIcon, "相册是空的", "在 Immich 里向相册添加照片后，它们会出现在这里。", "刷新", a.refreshSection)
+				a.emptyState(c, albumsIcon, locales.EmptyAlbum(), locales.EmptyAlbumDetail(), locales.CommonRefresh(), a.refreshSection)
 				return
 			}
 			a.timeline(c, f)
 			return
 		}
 		if len(f.albums) == 0 {
-			a.emptyState(c, albumsIcon, "还没有相册", "在 Immich 里创建相册后，它们会出现在这里。", "刷新", a.refreshSection)
+			a.emptyState(c, albumsIcon, locales.EmptyAlbums(), locales.EmptyAlbumsDetail(), locales.CommonRefresh(), a.refreshSection)
 			return
 		}
 		a.albumsPage(c, f)
 	case len(f.days) == 0:
-		title, detail := "还没有照片", "上传照片到 Immich 后，它们会出现在这里。"
+		title, detail := locales.EmptyPhotos(), locales.EmptyPhotosDetail()
 		if a.main.section == sectionFavorites {
-			title, detail = "还没有收藏", "在 Immich 里把照片设为收藏，它们会出现在这里。"
+			title, detail = locales.EmptyFavorites(), locales.EmptyFavoritesDetail()
 		}
-		a.emptyState(c, favoritesIcon, title, detail, "刷新", a.refreshSection)
+		a.emptyState(c, favoritesIcon, title, detail, locales.CommonRefresh(), a.refreshSection)
 	default:
 		a.timeline(c, f)
 	}
@@ -1552,14 +1554,14 @@ func (a *app) albumPickPage(c *ui.Context) {
 	f := &a.main.photos
 	switch {
 	case f.err != nil:
-		title, action, fn := "加载失败", "重试", a.refreshAlbumPick
+		title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.refreshAlbumPick
 		if errors.Is(f.err, errSessionExpired) {
-			title, action, fn = "登录已过期", "重新登录", a.signOut
+			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
 		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
 	case !f.loaded && !f.loading, f.loaded && len(f.days) == 0:
-		a.emptyState(c, photosIcon, "还没有照片",
-			"上传照片到 Immich 后，它们会出现在这里。", "刷新", a.refreshAlbumPick)
+		a.emptyState(c, photosIcon, locales.EmptyPhotos(),
+			locales.EmptyPhotosDetail(), locales.CommonRefresh(), a.refreshAlbumPick)
 	case !f.loaded:
 		a.loadingState(c)
 	default:
@@ -1581,8 +1583,8 @@ func (a *app) refreshAlbumPick() {
 func (a *app) loadingState(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Center().Gap(10).Children(func() {
-		ui.Spinner(c).Label("正在加载")
-		ui.Text(c, "正在加载…").FontSize(12).TextColor(t.TextMuted)
+		ui.Spinner(c).Label(locales.CommonLoading())
+		ui.Text(c, locales.CommonLoadingEllipsis()).FontSize(12).TextColor(t.TextMuted)
 	})
 }
 
@@ -1661,15 +1663,15 @@ func (a *app) searchPage(c *ui.Context) {
 	f := &r.feed
 	switch {
 	case f.err != nil:
-		title, action, fn := "搜索失败", "重试", a.refreshSearch
+		title, action, fn := locales.SearchFailed(), locales.CommonRetry(), a.refreshSearch
 		if errors.Is(f.err, errSessionExpired) {
-			title, action, fn = "登录已过期", "重新登录", a.signOut
+			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
 		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
 	case !f.loaded:
 		a.loadingState(c)
 	case len(f.days) == 0 || len(f.days[0].photos) == 0:
-		a.emptyState(c, searchIcon, "没有找到结果", "试试其他关键词，或调整筛选条件。", "返回", a.closeSearch)
+		a.emptyState(c, searchIcon, locales.CommonNoResults(), locales.SearchNoResultsDetail(), locales.AppBack(), a.closeSearch)
 	default:
 		a.searchGrid(c, f)
 	}
@@ -1712,10 +1714,10 @@ func (a *app) searchFooter(c *ui.Context) {
 	row.Children(func() {
 		switch {
 		case r.moreErr != nil:
-			ui.Text(c, "加载更多失败，点击重试").FontSize(11.5).TextColor(t.Danger)
+			ui.Text(c, locales.LoadMoreFailed()).FontSize(11.5).TextColor(t.Danger)
 		case r.more:
-			ui.Spinner(c).Size(14, 14).Label("正在加载更多")
-			ui.Text(c, "正在加载更多…").FontSize(11.5).TextColor(t.TextMuted)
+			ui.Spinner(c).Size(14, 14).Label(locales.CommonLoadingMore())
+			ui.Text(c, locales.CommonLoadingMoreEllipsis()).FontSize(11.5).TextColor(t.TextMuted)
 		}
 	})
 	if r.moreErr != nil && row.Clicked() {
@@ -1784,11 +1786,11 @@ func (a *app) dayHeading(c *ui.Context, f *feed, i int, d *timelineDay) {
 		ui.Spacer(c)
 		switch {
 		case d.err != nil:
-			ui.Text(c, "加载失败，点击重试").FontSize(11.5).TextColor(t.Danger)
+			ui.Text(c, locales.LoadFailedRetry()).FontSize(11.5).TextColor(t.Danger)
 		case d.loading && !d.loaded:
-			ui.Text(c, "正在加载…").FontSize(11.5).TextColor(t.TextMuted)
+			ui.Text(c, locales.CommonLoadingEllipsis()).FontSize(11.5).TextColor(t.TextMuted)
 		default:
-			ui.Text(c, fmt.Sprintf("%d 项", d.count)).FontSize(11.5).TextColor(t.TextMuted)
+			ui.Text(c, locales.CountItems(d.count)).FontSize(11.5).TextColor(t.TextMuted)
 		}
 	})
 	if d.err != nil && h.Clicked() {
@@ -1821,18 +1823,18 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 		pressed = true
 	}
 	if p != nil {
-		label := fmt.Sprintf("照片 %d", j+1)
+		label := locales.TilePhotoNumber(j + 1)
 		if p.Video {
-			label = fmt.Sprintf("视频 %d", j+1)
+			label = locales.TileVideoNumber(j + 1)
 		}
 		if chosen {
-			label += "，已选中"
+			label += locales.CommonSelectedSuffix()
 		}
 		tile.Label(label).Cursor(ui.CursorPointer)
 		if s.on {
-			tile.Tooltip("选择")
+			tile.Tooltip(locales.CommonSelect())
 		} else {
-			tile.Tooltip("查看")
+			tile.Tooltip(locales.CommonView())
 		}
 		// Only what the timeline shows has a thumbnail, and the cache
 		// keeps what it shows lately.
@@ -1933,7 +1935,7 @@ func (a *app) photoSelectMark(c *ui.Context, chosen bool) {
 // it out, where every tile is a favorite's.
 func (a *app) favoriteBadge(c *ui.Context) {
 	ui.Box(c).Absolute().Right(6).Top(6).Size(20, 20).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label("已收藏").Children(func() {
+		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label(locales.CommonFavorited()).Children(func() {
 		ui.Icon(c, favoritesOnIcon).Size(12, 12).TextColor(ui.Hex("#ffffff"))
 	})
 }
@@ -1953,7 +1955,7 @@ func (a *app) videoBadge(c *ui.Context, ms int) {
 // video of, as the image page tells.
 func (a *app) livePhotoBadge(c *ui.Context) {
 	ui.Box(c).Absolute().Left(6).Bottom(6).Size(20, 20).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label("实况照片").Children(func() {
+		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label(locales.CommonLivePhoto()).Children(func() {
 		ui.Icon(c, livePhotoIcon).Size(13, 13).TextColor(ui.Hex("#ffffff"))
 	})
 }
@@ -2144,7 +2146,7 @@ func (a *app) selectionBar(c *ui.Context) {
 		if s.busy {
 			ui.Spinner(c).Size(14, 14).Label(s.action)
 		}
-		count := ui.Text(c, fmt.Sprintf("已选 %d 项", n)).FontSize(12.5).
+		count := ui.Text(c, locales.CountSelected(n)).FontSize(12.5).
 			FontWeight(600).Padding(0, 6).SingleLine()
 		if n > 0 {
 			count.TextColor(t.Accent)
@@ -2160,19 +2162,19 @@ func (a *app) selectionBar(c *ui.Context) {
 			return
 		}
 		disabled := n == 0 || s.busy
-		icon, label := favoritesIcon, "收藏"
+		icon, label := favoritesIcon, locales.CommonFavorite()
 		if a.allChosenFavorite() {
-			icon, label = favoritesOnIcon, "取消收藏"
+			icon, label = favoritesOnIcon, locales.CommonUnfavorite()
 		}
 		a.selectionAction(c, icon, label, false, disabled, a.setChosenFavorite)
-		a.selectionAction(c, addPhotosIcon, "添加到相册", false, disabled, a.openAlbumPick)
+		a.selectionAction(c, addPhotosIcon, locales.SelectionAddToAlbum(), false, disabled, a.openAlbumPick)
 		if a.selectionInAlbum() {
 			// The photos of an album's page can leave that album, which
 			// keeps them on the server.
-			a.selectionAction(c, minusPhotosIcon, "从此相册移除", false, disabled,
+			a.selectionAction(c, minusPhotosIcon, locales.SelectionRemoveFromAlbum(), false, disabled,
 				a.removeChosenFromAlbum)
 		}
-		a.selectionAction(c, deleteIcon, "移到回收站", true, disabled, a.askTrashChosen)
+		a.selectionAction(c, deleteIcon, locales.SelectionTrash(), true, disabled, a.askTrashChosen)
 	})
 }
 
@@ -2182,7 +2184,7 @@ func albumPickLabel(name string) string {
 	if r := []rune(name); len(r) > 12 {
 		name = string(r[:12]) + "…"
 	}
-	return "添加到「" + name + "」"
+	return locales.AlbumAddTo(name)
 }
 
 // selectionAction is a button of the bar: its glyph and its words on the
@@ -2218,10 +2220,10 @@ func (a *app) selectionAction(c *ui.Context, icon *ui.SVG, label string, danger,
 func (a *app) selectionDialogs(c *ui.Context) {
 	s := &a.main.selection
 	if s.trashAsk {
-		title := fmt.Sprintf("将 %d 项移到回收站？", s.chosen.Len())
+		title := locales.MoveToTrashTitle(s.chosen.Len())
 		if ui.AlertDialog(c, &s.trashAsk, title,
-			"这些照片会进入 Immich 的回收站，可以稍后在那里恢复。",
-			"取消", "移到回收站") == 1 {
+			locales.MoveToTrashDetail(),
+			locales.CommonCancel(), locales.SelectionTrash()) == 1 {
 			a.trashChosen()
 		}
 	}
@@ -2244,22 +2246,22 @@ func (a *app) selectionAlbumDialog(c *ui.Context) {
 		height = min(height, winH-120)
 		ui.Column(c).Width(min(float32(360), winW-96)).Height(height).
 			Gap(10).Children(func() {
-			ui.Text(c, fmt.Sprintf("添加 %d 项到相册", s.chosen.Len())).
+			ui.Text(c, locales.AddToAlbumTitle(s.chosen.Len())).
 				FontSize(15).FontWeight(600).SingleLine().Ellipsis("…")
 			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 				switch {
 				case f.err != nil:
-					a.dialogMessage(c, "无法加载相册："+f.err.Error(),
-						t.Danger, "重试", func() { a.loadAlbums(f) })
+					a.dialogMessage(c, locales.LoadAlbumsFailed(f.err.Error()),
+						t.Danger, locales.CommonRetry(), func() { a.loadAlbums(f) })
 				case !f.loaded:
 					ui.Column(c).Fill().Center().Gap(8).Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Spinner(c).Label("正在加载相册")
-							ui.Text(c, "正在加载相册…").FontSize(12).TextColor(t.TextMuted)
+							ui.Spinner(c).Label(locales.LoadingAlbums())
+							ui.Text(c, locales.LoadingAlbumsEllipsis()).FontSize(12).TextColor(t.TextMuted)
 						})
 					})
 				case len(f.albums) == 0:
-					a.dialogMessage(c, "还没有相册，先在 Immich 中创建一个。",
+					a.dialogMessage(c, locales.NoAlbumsCreate(),
 						t.TextMuted, "", nil)
 				default:
 					a.selectionAlbumList(c, f)
@@ -2267,7 +2269,7 @@ func (a *app) selectionAlbumDialog(c *ui.Context) {
 			})
 			ui.Row(c).Height(30).AlignItems(ui.Center).Children(func() {
 				ui.Spacer(c)
-				if ui.Button(c, "取消").Clicked() {
+				if ui.Button(c, locales.CommonCancel()).Clicked() {
 					s.albumPick = false
 				}
 			})
@@ -2284,7 +2286,7 @@ func (a *app) selectionAlbumList(c *ui.Context, f *feed) {
 		al := f.albums[i]
 		row := ui.Row(c).Height(40).Padding(0, 8).Gap(10).Radius(8).
 			AlignItems(ui.Center).Cursor(ui.CursorPointer).
-			Label("添加到「" + al.Name + "」")
+			Label(locales.AlbumAddTo(al.Name))
 		pressed := false
 		if b, ok := row.PressedButton(); ok && b == 0 {
 			pressed = true
@@ -2302,7 +2304,7 @@ func (a *app) selectionAlbumList(c *ui.Context, f *feed) {
 			ui.Text(c, al.Name).FontSize(13).SingleLine().Ellipsis("…").
 				Shrink(1).MinWidth(0)
 			ui.Spacer(c)
-			ui.Text(c, fmt.Sprintf("%d 项", al.Count)).FontSize(11.5).TextColor(t.TextMuted)
+			ui.Text(c, locales.CountItems(al.Count)).FontSize(11.5).TextColor(t.TextMuted)
 		})
 		if row.Clicked() {
 			a.addChosenToAlbum(al)
@@ -2323,9 +2325,9 @@ func (a *app) setChosenFavorite() {
 	seq := s.seq
 	s.busy = true
 	if favorite {
-		s.action = "正在收藏"
+		s.action = locales.Favoriting()
 	} else {
-		s.action = "正在取消收藏"
+		s.action = locales.Unfavoriting()
 	}
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectFavoriteEcho(ids, favorite)
@@ -2337,9 +2339,9 @@ func (a *app) setChosenFavorite() {
 			}
 			if err != nil {
 				if favorite {
-					a.notice = "收藏失败：" + err.Error()
+					a.notice = locales.FavoriteFailed(err.Error())
 				} else {
-					a.notice = "取消收藏失败：" + err.Error()
+					a.notice = locales.UnfavoriteFailed(err.Error())
 				}
 				return
 			}
@@ -2349,9 +2351,9 @@ func (a *app) setChosenFavorite() {
 				dropPhotos(&a.main.favorites, set)
 			}
 			if favorite {
-				a.notice = fmt.Sprintf("已收藏 %d 项", len(ids))
+				a.notice = locales.FavoritedCount(len(ids))
 			} else {
-				a.notice = fmt.Sprintf("已取消收藏 %d 项", len(ids))
+				a.notice = locales.UnfavoritedCount(len(ids))
 			}
 			if s.seq == seq {
 				a.endSelectShown()
@@ -2379,7 +2381,7 @@ func (a *app) trashChosen() {
 	ids, set := chosenAssets(s)
 	s.seq++
 	seq := s.seq
-	s.busy, s.action = true, "正在移到回收站"
+	s.busy, s.action = true, locales.MovingToTrash()
 	base, token := a.login.serverURL, a.login.user.Token
 	go func() {
 		err := moveAssetsToTrash(base, token, ids)
@@ -2388,11 +2390,11 @@ func (a *app) trashChosen() {
 				s.busy, s.action = false, ""
 			}
 			if err != nil {
-				a.notice = "移到回收站失败：" + err.Error()
+				a.notice = locales.MoveToTrashFailed(err.Error())
 				return
 			}
 			a.dropPhotosEverywhere(set)
-			a.notice = fmt.Sprintf("已将 %d 项移到回收站", len(ids))
+			a.notice = locales.MovedToTrashCount(len(ids))
 			if s.seq == seq {
 				a.endSelectShown()
 			}
@@ -2426,7 +2428,7 @@ func (a *app) addChosenToAlbum(al *album) {
 	s.albumPick = false
 	s.seq++
 	seq := s.seq
-	s.busy, s.action = true, "正在添加到相册"
+	s.busy, s.action = true, locales.AddingToAlbum()
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectAlbumEcho(al.ID)
 	go func() {
@@ -2437,7 +2439,7 @@ func (a *app) addChosenToAlbum(al *album) {
 			}
 			if err != nil {
 				a.forgetAlbumEcho(al.ID)
-				a.notice = "添加到相册失败：" + err.Error()
+				a.notice = locales.AddToAlbumFailed(err.Error())
 				return
 			}
 			a.notice = albumAddNotice(name, res, len(ids))
@@ -2464,7 +2466,7 @@ func (a *app) removeChosenFromAlbum() {
 	name := al.Name
 	s.seq++
 	seq := s.seq
-	s.busy, s.action = true, "正在从相册移除"
+	s.busy, s.action = true, locales.RemovingFromAlbum()
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectAlbumEcho(al.ID)
 	go func() {
@@ -2475,7 +2477,7 @@ func (a *app) removeChosenFromAlbum() {
 			}
 			if err != nil {
 				a.forgetAlbumEcho(al.ID)
-				a.notice = "从相册移除失败：" + err.Error()
+				a.notice = locales.RemoveFromAlbumFailed(err.Error())
 				return
 			}
 			set := make(map[string]struct{}, len(removed))
@@ -2489,9 +2491,9 @@ func (a *app) removeChosenFromAlbum() {
 			if al.Count < 0 {
 				al.Count = 0
 			}
-			notice := fmt.Sprintf("已从「%s」移除 %d 项", name, len(removed))
+			notice := locales.RemovedFromAlbumCount(len(removed), name)
 			if failed := len(ids) - len(removed); failed > 0 {
-				notice += fmt.Sprintf("，%d 项未能移除", failed)
+				notice += locales.RemovedFromAlbumFailedCount(failed)
 			}
 			a.notice = notice
 			if s.seq == seq {
@@ -2643,12 +2645,12 @@ func (a *app) albumsPage(c *ui.Context, f *feed) {
 		ui.Row(c).Height(28).Margin(12, 12, 0, 12).Children(func() {
 			ui.SearchField(c.Key("album-filter"), &a.main.albumQuery).
 				Width(albumFilterW).Radius(14).
-				Placeholder("按名称筛选相册").Label("按名称筛选相册")
+				Placeholder(locales.AlbumFilter()).Label(locales.AlbumFilter())
 		})
 		if len(shown) == 0 {
 			ui.Column(c).Grow(1).Center().Gap(6).Padding(24).Children(func() {
-				ui.Text(c, "没有匹配的相册").FontSize(15).FontWeight(600)
-				ui.Text(c, "试试其他名称，或清除筛选。").FontSize(12.5).
+				ui.Text(c, locales.SearchNoMatchingAlbums()).FontSize(15).FontWeight(600)
+				ui.Text(c, locales.AlbumFilterEmpty()).FontSize(12.5).
 					TextColor(t.TextMuted).MaxWidth(400).TextAlign(ui.Center)
 			})
 			return
@@ -2684,7 +2686,7 @@ func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
 				})
 			}
 			ui.Text(c, al.Name).FontSize(12.5).FontWeight(500).SingleLine().Ellipsis("…")
-			ui.Text(c, fmt.Sprintf("%d 项", al.Count)).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, locales.CountItems(al.Count)).FontSize(11).TextColor(t.TextMuted)
 		})
 		a.albumContextMenu(c, cell, al)
 		if cell.Clicked() {
@@ -2748,12 +2750,12 @@ func (a *app) albumMenuPanel(c *ui.Context, m ui.MenuParts, panel ui.Element, al
 			Enter:     &ui.Motion{Scale: 0.92},
 		})
 	panel.Children(func() {
-		a.albumMenuItem(c, m, uploadIcon, "本地上传…", t.Text, func() { a.beginAlbumUpload(al) })
-		a.albumMenuItem(c, m, addPhotosIcon, "添加照片…", t.Text, func() { a.beginAlbumAdd(al) })
+		a.albumMenuItem(c, m, uploadIcon, locales.AlbumUploadLocal(), t.Text, func() { a.beginAlbumUpload(al) })
+		a.albumMenuItem(c, m, addPhotosIcon, locales.AlbumAddPhotosMenu(), t.Text, func() { a.beginAlbumAdd(al) })
 		ui.Box(c).Height(1).AlignSelf(ui.Stretch).Margin(4, 2).
 			Background(t.Border.Alpha(0.7))
-		a.albumMenuItem(c, m, renameIcon, "重命名…", t.Text, func() { a.beginAlbumRename(al) })
-		a.albumMenuItem(c, m, deleteIcon, "删除相册…", t.Danger, func() { a.beginAlbumDelete(al) })
+		a.albumMenuItem(c, m, renameIcon, locales.AlbumRenameMenu(), t.Text, func() { a.beginAlbumRename(al) })
+		a.albumMenuItem(c, m, deleteIcon, locales.AlbumDeleteMenu(), t.Danger, func() { a.beginAlbumDelete(al) })
 	})
 }
 
@@ -2795,8 +2797,8 @@ func (a *app) albumDialogs(c *ui.Context) {
 	d := &a.main.albumDelete
 	if d.album != nil {
 		al := d.album
-		switch ui.AlertDialog(c, &d.open, "删除相册「"+al.Name+"」？",
-			"相册中的照片不会被删除，但相册本身及其整理会从服务器移除。", "取消", "删除") {
+		switch ui.AlertDialog(c, &d.open, locales.AlbumDeleteTitle(al.Name),
+			locales.AlbumDeleteDetail(), locales.CommonCancel(), locales.CommonDelete()) {
 		case 1:
 			d.album = nil
 			a.deleteAlbum(al)
@@ -2808,22 +2810,22 @@ func (a *app) albumDialogs(c *ui.Context) {
 	r := &a.main.albumRename
 	ui.Modal(c, &r.open, func() {
 		ui.Column(c).Width(320).Gap(10).Children(func() {
-			ui.Text(c, "重命名相册").FontSize(15).FontWeight(600)
-			ui.Field(c, "相册名称", func() {
+			ui.Text(c, locales.AlbumRenameTitle()).FontSize(15).FontWeight(600)
+			ui.Field(c, locales.AlbumName(), func() {
 				ui.TextInput(c, &r.value).AutoFocus().Disabled(r.busy).
 					OnSubmit(a.saveAlbumRename)
 			}).Error(r.err)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(r.busy).Clicked() {
+				if ui.Button(c, locales.CommonCancel()).Disabled(r.busy).Clicked() {
 					r.open = false
 				}
-				ui.PrimaryButton(c, "保存").Disabled(r.busy).
+				ui.PrimaryButton(c, locales.CommonSave()).Disabled(r.busy).
 					OnClick(a.saveAlbumRename)
 			})
 			if r.busy {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Label("正在重命名")
-					ui.Text(c, "正在重命名…").FontSize(12).TextColor(t.TextMuted)
+					ui.Spinner(c).Label(locales.AlbumRenaming())
+					ui.Text(c, locales.AlbumRenamingEllipsis()).FontSize(12).TextColor(t.TextMuted)
 				})
 			}
 		})
@@ -2844,7 +2846,7 @@ func (a *app) saveAlbumRename() {
 	}
 	name := strings.TrimSpace(r.value)
 	if name == "" {
-		r.err = "请输入相册名称"
+		r.err = locales.AlbumNameRequired()
 		return
 	}
 	if name == r.album.Name {
@@ -2880,7 +2882,7 @@ func (a *app) saveAlbumRename() {
 				f.stale = true
 			}
 			r.album, r.open = nil, false
-			a.notice = "已重命名相册"
+			a.notice = locales.AlbumRenamed()
 		})
 	}()
 }
@@ -2896,7 +2898,7 @@ func (a *app) deleteAlbum(al *album) {
 		err := deleteAlbumOnServer(base, token, id)
 		a.update(func() {
 			if err != nil {
-				a.notice = "删除相册失败：" + err.Error()
+				a.notice = locales.AlbumDeleteFailed(err.Error())
 				return
 			}
 			f := &a.main.albums
@@ -2909,7 +2911,7 @@ func (a *app) deleteAlbum(al *album) {
 			if a.main.albumOpen != nil && a.main.albumOpen.ID == id {
 				a.main.albumOpen = nil
 			}
-			a.notice = "已删除相册「" + name + "」"
+			a.notice = locales.AlbumDeleted(name)
 		})
 	}()
 }
@@ -3002,19 +3004,19 @@ func (a *app) uploadTasksHeader(c *ui.Context) {
 	u := &a.main.upload
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "上传任务").FontSize(15).FontWeight(600)
+			ui.Text(c, locales.UploadTasksTitle()).FontSize(15).FontWeight(600)
 			ui.Spacer(c)
 			if u.busy {
-				ui.Spinner(c).Size(14, 14).Label("正在上传")
+				ui.Spinner(c).Size(14, 14).Label(locales.UploadUploading())
 			}
 		})
 		switch {
 		case u.busy && u.adding:
 			ui.Progress(c, -1).Height(6).Background(t.Text.Alpha(0.14)).
-				Label("正在添加到相册")
+				Label(locales.AddingToAlbum())
 		case u.busy:
 			ui.Progress(c, uploadOverall(u.batchFiles())).Height(6).
-				Background(t.Text.Alpha(0.14)).Label("上传进度")
+				Background(t.Text.Alpha(0.14)).Label(locales.UploadProgress())
 		}
 	})
 }
@@ -3050,7 +3052,7 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 		icon = deleteIcon
 	}
 	row := ui.Row(c).Height(uploadRowH).Gap(10).
-		AlignItems(ui.Center).Label(f.name + "，" + status)
+		AlignItems(ui.Center).Label(locales.NameWithStatus(f.name, status))
 	if f.err != "" {
 		row.Tooltip(f.err)
 	}
@@ -3073,10 +3075,10 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 				if f.status == uploadTrashed {
 					ink = t.Warning
 					if msg == "" {
-						msg = "已在回收站，请先恢复后再添加"
+						msg = locales.UploadInTrash()
 					}
 				} else if msg == "" {
-					msg = "上传失败"
+					msg = locales.UploadFailed()
 				}
 				ui.Text(c, msg).FontSize(11).TextColor(ink).
 					SingleLine().Ellipsis("…")
@@ -3088,7 +3090,7 @@ func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
 			}
 			ui.Progress(c, uploadFileFraction(f)).Height(4).
 				Background(t.Text.Alpha(0.12)).TextColor(barInk).
-				Label(f.name + " 上传进度")
+				Label(locales.UploadProgressOf(f.name))
 		})
 	})
 }
@@ -3100,16 +3102,16 @@ func (a *app) uploadTasksFooter(c *ui.Context) {
 	u := &a.main.upload
 	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(6).Children(func() {
 		if u.busy {
-			ui.Text(c, "上传会继续，可以隐藏任务列表。").
+			ui.Text(c, locales.UploadContinueNote()).
 				FontSize(11).TextColor(t.Text.Alpha(0.6)).SingleLine().
 				Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Spacer(c)
-			a.uploadTasksButton(c, "隐藏", func() { u.open = false })
+			a.uploadTasksButton(c, locales.CommonHide(), func() { u.open = false })
 			return
 		}
 		ui.Spacer(c)
-		a.uploadTasksButton(c, "清空", a.clearUploadTasks)
-		a.uploadTasksButton(c, "隐藏", func() { u.open = false })
+		a.uploadTasksButton(c, locales.UploadClear(), a.clearUploadTasks)
+		a.uploadTasksButton(c, locales.CommonHide(), func() { u.open = false })
 	})
 }
 
@@ -3152,17 +3154,17 @@ func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
 			pct := int(min(float64(f.sent)*100/float64(f.size), 100))
 			return fmt.Sprintf("%d%%", pct), t.Accent
 		}
-		return "上传中", t.Accent
+		return locales.UploadStatusUploading(), t.Accent
 	case uploadDone:
-		return "已上传", t.Text.Alpha(0.65)
+		return locales.UploadStatusUploaded(), t.Text.Alpha(0.65)
 	case uploadDuplicate:
-		return "已添加", t.Text.Alpha(0.65)
+		return locales.UploadStatusAdded(), t.Text.Alpha(0.65)
 	case uploadFailed:
-		return "失败", t.Danger
+		return locales.UploadStatusFailed(), t.Danger
 	case uploadTrashed:
-		return "回收站", t.Warning
+		return locales.UploadStatusTrashed(), t.Warning
 	default:
-		return "等待", t.Text.Alpha(0.65)
+		return locales.UploadStatusWaiting(), t.Text.Alpha(0.65)
 	}
 }
 

@@ -4,7 +4,10 @@ import (
 	"log"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
+
+	"immich-mygo/locales"
 )
 
 // The themes the settings choose from: the system's own, which is the
@@ -38,10 +41,10 @@ func (a *app) openSettings() {
 		return
 	}
 	win := mygo.NewWindow(framed(mygo.WindowOptions{
-		Title:     "设置",
+		Title:     locales.SettingsTitle(),
 		Width:     640,
 		Height:    440,
-		MinWidth:  560,
+		MinWidth:  640,
 		MinHeight: 360,
 		Parent:    a.win,
 		Content:   ui.View(a.settingsView),
@@ -92,11 +95,11 @@ func (a *app) settingsSidebar(c *ui.Context) {
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, "Immich Mygo").FontSize(14).FontWeight(600)
-			ui.Text(c, "设置").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, locales.CommonSettings()).FontSize(11).TextColor(t.TextMuted)
 		})
 	})
 	ui.Column(c).Gap(2).Margin(8, 0, 0, 0).Children(func() {
-		a.settingsNavRow(c, appearanceIcon, "外观")
+		a.settingsNavRow(c, appearanceIcon, locales.SettingsAppearance())
 	})
 	ui.Spacer(c)
 }
@@ -117,7 +120,7 @@ func (a *app) settingsNavRow(c *ui.Context, icon *ui.SVG, title string) {
 func (a *app) settingsCardHeader(c *ui.Context) {
 	ui.Row(c).Height(headerH).Shrink(0).Padding(0, 12, 0, 18).Gap(8).
 		AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Text(c, "外观").FontSize(14).FontWeight(600)
+		ui.Text(c, locales.SettingsAppearance()).FontSize(14).FontWeight(600)
 	})
 }
 
@@ -129,9 +132,11 @@ func (a *app) settingsBody(c *ui.Context) {
 	ui.Column(c).Grow(1).MinHeight(0).Padding(20, 24).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
 			ui.Column(c).Radius(12).Background(settingsPanel(t)).Padding(4, 16).Children(func() {
-				settingsRow(c, "主题", func() { a.themeSegmented(c) })
+				settingsRow(c, locales.SettingsTheme(), func() { a.themeSegmented(c) })
+				settingsDivider(c)
+				settingsRow(c, locales.SettingsLanguage(), func() { a.languageSegmented(c) })
 			})
-			ui.Text(c, "主题立即应用，并在下次启动时保留。").FontSize(12).
+			ui.Text(c, locales.SettingsNote()).FontSize(12).
 				TextColor(t.TextMuted).LineHeight(1.35).Padding(0, 4)
 		})
 	})
@@ -156,20 +161,47 @@ func settingsRow(c *ui.Context, label string, control func()) {
 	})
 }
 
-// themeSegmented is the theme choice, segmented as kero's appearance
-// setting draws it: a soft track, the choice raised on a lighter fill, and
-// thin separators between the others.
-func (a *app) themeSegmented(c *ui.Context) {
+// settingsDivider separates the rows of a settings panel, as macOS's
+// settings do.
+func settingsDivider(c *ui.Context) {
 	t := c.Theme()
-	labels := []string{"跟随系统", "浅色", "深色"}
-	i := a.themeChoice()
+	ui.Box(c).Height(1).Shrink(0).Background(t.Text.Alpha(0.07))
+}
+
+// themeSegmented is the theme choice.
+func (a *app) themeSegmented(c *ui.Context) {
+	labels := []string{locales.SettingsSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()}
+	settingsSegmented(c, "settings-theme", locales.SettingsTheme(), labels, a.themeChoice(), a.setThemeChoice)
+}
+
+// languageSegmented is the language choice: the system's languages, or one
+// of those the app is written in, named in itself so that whoever reads it
+// finds theirs.
+func (a *app) languageSegmented(c *ui.Context) {
+	tags := append([]string{""}, mygo.App.Languages()...)
+	labels := make([]string, len(tags))
+	labels[0] = locales.SettingsSystem()
+	for i, tag := range tags[1:] {
+		labels[i+1] = i18n.Autonym(tag)
+	}
+	settingsSegmented(c, "settings-language", locales.SettingsLanguage(), labels, a.languageChoice(), func(i int) {
+		a.setLanguageChoice(tags[i])
+	})
+}
+
+// settingsSegmented draws a choice as kero's appearance setting draws it: a
+// soft track, the choice raised on a lighter fill, and thin separators
+// between the others.
+func settingsSegmented(c *ui.Context, key, label string, labels []string, choice int, choose func(int)) {
+	t := c.Theme()
+	i := choice
 	track, thumb := ui.RGBA(0, 0, 0, 0.06), ui.Hex("#ffffff")
 	if t.Dark {
 		track, thumb = ui.RGBA(255, 255, 255, 0.07), ui.RGBA(255, 255, 255, 0.2)
 	}
-	seg := ui.SegmentedBase(c.Key("settings-theme"), &i, len(labels))
-	seg.Track.Label("主题").Height(24).Padding(2).Radius(7).Background(track).AlignItems(ui.Center).Children(func() {
-		for n, label := range labels {
+	seg := ui.SegmentedBase(c.Key(key), &i, len(labels))
+	seg.Track.Label(label).Height(24).Padding(2).Radius(7).Background(track).AlignItems(ui.Center).Children(func() {
+		for n, text := range labels {
 			if n > 0 {
 				// A separator, where neither segment beside it is chosen.
 				sep := ui.Box(c).Width(1).Height(12).Shrink(0)
@@ -188,12 +220,42 @@ func (a *app) themeSegmented(c *ui.Context) {
 				}
 			}
 			s.Children(func() {
-				ui.Text(c, label).FontSize(12.5).SingleLine().Ellipsis("…").MinWidth(0).TextColor(t.Text)
+				ui.Text(c, text).FontSize(12.5).SingleLine().Ellipsis("…").MinWidth(0).TextColor(t.Text)
 			})
 		}
 	})
 	// The choice lands after the control builds: take it then.
-	seg.Track.OnChange(func() { a.setThemeChoice(i) })
+	seg.Track.OnChange(func() { choose(i) })
+}
+
+// languageChoice is the segment the settings show chosen for the language:
+// the system's, or the language chosen.
+func (a *app) languageChoice() int {
+	for i, tag := range mygo.App.Languages() {
+		if tag == a.preferences.Language {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// setLanguageChoice saves the language of the segment chosen and shows the
+// app in it at once; the empty tag follows the system's languages.
+func (a *app) setLanguageChoice(tag string) {
+	a.preferences.Language = tag
+	if err := appPrefs.save(a.preferences); err != nil {
+		log.Printf("saving the preferences: %v", err)
+	}
+	mygo.App.SetLocale(tag)
+}
+
+// retitleWindows gives the windows the titles of the language shown. The
+// main window keeps the app's name; the settings window's title follows the
+// language.
+func (a *app) retitleWindows() {
+	if a.settings != nil {
+		a.settings.SetTitle(locales.SettingsTitle())
+	}
 }
 
 // themeChoice is the segment the settings show chosen for the theme.

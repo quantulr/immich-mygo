@@ -18,11 +18,12 @@
 - `viewer.go`：照片查看器、详情面板、照片导航（含箭头随指针悬停淡入）与缩放平移、GIF 动图播放，以及缩略图与查看器之间的过渡。
 - `video.go`：视频与 Live Photo 播放。
 - `login.go`、`session.go`：服务器连接、登录、会话恢复及凭据存储，以及登录步骤之间的过渡。
-- `prefs.go`：界面偏好持久化，例如详情面板的默认状态。
-- `settings.go`：设置窗口，以及明暗主题（跟随系统/浅色/深色）的选择与应用。
+- `prefs.go`：界面偏好持久化，例如详情面板的默认状态、主题与语言。
+- `settings.go`：设置窗口，以及明暗主题（跟随系统/浅色/深色）与界面语言（跟随系统/简体中文/English）的选择与应用。
 - `thumbs.go`：受内存预算约束的缩略图缓存及并发加载限制。
 - `openapi/immich-openapi-specs.json`：Immich OpenAPI 规范快照。
 - `immichapi/immich.gen.go`：由 OpenAPI 规范生成的 API 客户端；不要手工编辑。
+- `locales/`：中英文界面消息目录；`zh-Hans.json` 为源语言，`en.json` 为英文。`catalog_gen.go` 由 `go tool mygo generate` 生成，不要手工编辑。
 
 ## 开发与验证
 
@@ -38,7 +39,7 @@ go tool mygo vet .
 go test ./...
 ```
 
-遵循用户要求，除非用户明确要求测试或验证，否则不要添加或运行测试。修改 `openapi/immich-openapi-specs.json` 后，用 `go generate ./immichapi` 重新生成客户端，不要直接编辑生成文件。
+遵循用户要求，除非用户明确要求测试或验证，否则不要添加或运行测试。修改 `openapi/immich-openapi-specs.json` 后，用 `go generate ./immichapi` 重新生成客户端，不要直接编辑生成文件。修改 `locales/*.json` 后，用 `go tool mygo generate` 重新生成 `locales/catalog_gen.go`。
 
 排查界面布局或动效时，可把临时诊断程序放在以 `_` 开头的目录（如 `_scratch/`）里，`go build ./...` 会忽略它；配合 `ui.NewTester` 做无窗口渲染验证，用完后删除。
 
@@ -48,6 +49,7 @@ go test ./...
 - 对有状态控件使用稳定且唯一的 `c.Key(...)`；处理展开、隐藏和重建时留意控件身份与焦点状态。
 - 网络请求和耗时工作放在 UI 线程之外，通过 `Window.Update` 发布结果。
 - 优先使用 MyGo 控件，保留键盘操作、焦点和辅助功能行为；沿用应用的主题、尺寸和动效风格。
+- 面向用户的文字使用 `locales` 包生成的访问器，日期使用 `timeline.go` 的 `formatDate`（CLDR 骨架）；不要新增硬编码的界面文案。
 - 缩略图与照片查看器之间的过渡使用 `ui.ElementTransition` 的 `Match`、`Fly` 和 `ScaleContent`；两处图片共用 `photoMatch` 身份。
 - 共享 `Match` 的两个元素要有不同的身份（不同的 `c.Key` 或位置），同一位置的替换会被当作同一个元素而不触发过渡；元素接管时两端盒子应一致，避免多出一次缩放动画。
 - GIF 动图用 `ui.NewGIFDecoder` 和 `ui.NewVideoPlayer` 配合 `ui.Video` 播放：预览接口返回的是静态首帧，动图要读取 `original`；是否动图由资源时长判断（类型为图片且 `duration > 0`）。

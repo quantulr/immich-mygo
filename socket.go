@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+
+	"immich-mygo/locales"
 )
 
 // Immich's web client follows the account over a websocket at
@@ -313,14 +315,14 @@ func (a *app) socketSession(ctx context.Context, base, token string, connectedBe
 		return false, err
 	}
 	if !strings.HasPrefix(msg, "0") {
-		return false, fmt.Errorf("服务器发来了意外的数据：%q", msg)
+		return false, errors.New(locales.ErrUnexpectedData(fmt.Sprintf("%q", msg)))
 	}
 	var open struct {
 		PingInterval int `json:"pingInterval"`
 		PingTimeout  int `json:"pingTimeout"`
 	}
 	if err := json.Unmarshal([]byte(msg[1:]), &open); err != nil {
-		return false, fmt.Errorf("服务器的时间设置无法识别：%v", err)
+		return false, errors.New(locales.ErrServerTime(err.Error()))
 	}
 	if open.PingInterval <= 0 {
 		open.PingInterval = 25000
@@ -361,7 +363,7 @@ func (a *app) socketSession(ctx context.Context, base, token string, connectedBe
 				changes.add(ctx, a, serverChanges{assets: true, albums: true})
 			}
 		case strings.HasPrefix(msg, "44"):
-			return connected, errors.New("服务器拒绝了这个连接")
+			return connected, errors.New(locales.ErrConnectionRejected())
 		case strings.HasPrefix(msg, "42"):
 			name, args, ok := socketEvent(msg)
 			if !ok {
@@ -382,7 +384,7 @@ func (a *app) socketSession(ctx context.Context, base, token string, connectedBe
 func socketAddress(base string) (location, origin string, err error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" {
-		return "", "", errors.New("服务器地址无效")
+		return "", "", errors.New(locales.ErrBadServerURL())
 	}
 	scheme, origin := "ws", "http://"+u.Host
 	if u.Scheme == "https" {

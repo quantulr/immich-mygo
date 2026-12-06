@@ -16,6 +16,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"immich-mygo/immichapi"
+	"immich-mygo/locales"
 )
 
 // requestTimeout is how long a check waits for the server.
@@ -39,7 +40,13 @@ type account struct {
 }
 
 // errSessionExpired is what a token the server refuses fails with.
-var errSessionExpired = errors.New("登录已过期，请重新登录")
+type sessionExpiredError struct{}
+
+// Error says, in the language the app shows, that the session ended.
+func (sessionExpiredError) Error() string { return locales.ErrSessionExpired() }
+
+// errSessionExpired is what a token the server refuses fails with.
+var errSessionExpired error = sessionExpiredError{}
 
 // normalizeServerURL turns what the user typed into the server's base
 // address: an http or https URL, without /api and without a trailing
@@ -47,26 +54,26 @@ var errSessionExpired = errors.New("登录已过期，请重新登录")
 func normalizeServerURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("请输入服务器地址")
+		return "", errors.New(locales.ErrNoServerAddress())
 	}
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return "", errors.New("地址格式不正确，请检查后重试")
+		return "", errors.New(locales.ErrBadAddress())
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", errors.New("仅支持 http:// 或 https:// 地址")
+		return "", errors.New(locales.ErrScheme())
 	}
 	if u.Hostname() == "" {
-		return "", errors.New("地址缺少服务器名称")
+		return "", errors.New(locales.ErrNoHost())
 	}
 	if u.User != nil {
-		return "", errors.New("地址中不能包含用户名或密码")
+		return "", errors.New(locales.ErrUserInfo())
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("地址不能带参数或锚点")
+		return "", errors.New(locales.ErrQueryFragment())
 	}
 	path := strings.TrimRight(u.Path, "/")
 	path = strings.TrimSuffix(path, "/api")
@@ -86,13 +93,13 @@ func pingImmich(base string) (serverInfo, error) {
 	hc := &http.Client{Timeout: requestTimeout}
 	client, err := immichapi.NewClientWithResponses(base+"/api", immichapi.WithHTTPClient(hc))
 	if err != nil {
-		return serverInfo{}, errors.New("地址格式不正确，请检查后重试")
+		return serverInfo{}, errors.New(locales.ErrBadAddress())
 	}
 
 	resp, err := client.PingServerWithResponse(ctx)
 	if err != nil {
 		if isJSONError(err) {
-			return serverInfo{}, errors.New("服务器响应无法识别，可能不是 Immich")
+			return serverInfo{}, errors.New(locales.ErrBadResponse())
 		}
 		return serverInfo{}, requestError(err)
 	}
@@ -100,7 +107,7 @@ func pingImmich(base string) (serverInfo, error) {
 	case resp.StatusCode() == http.StatusOK && resp.JSON200 != nil && resp.JSON200.Res == "pong":
 		// The current endpoint answered.
 	case resp.StatusCode() == http.StatusOK:
-		return serverInfo{}, errors.New("这个地址看起来不是 Immich 服务器")
+		return serverInfo{}, errors.New(locales.ErrNotImmich())
 	case resp.StatusCode() == http.StatusNotFound:
 		// Probably a server from before the /server-info rename.
 		if err := legacyPing(ctx, hc, base); err != nil {
@@ -122,7 +129,7 @@ func legacyPing(ctx context.Context, hc *http.Client, base string) error {
 		return err
 	}
 	if ping.Res != "pong" {
-		return errors.New("这个地址看起来不是 Immich 服务器")
+		return errors.New(locales.ErrNotImmich())
 	}
 	return nil
 }
@@ -153,7 +160,7 @@ func loginImmich(base, email, password string) (*account, error) {
 
 	client, err := immichClient(base, "")
 	if err != nil {
-		return nil, errors.New("地址格式不正确，请检查后重试")
+		return nil, errors.New(locales.ErrBadAddress())
 	}
 	resp, err := client.LoginWithResponse(ctx, immichapi.LoginJSONRequestBody{
 		Email:    openapi_types.Email(email),
@@ -161,7 +168,7 @@ func loginImmich(base, email, password string) (*account, error) {
 	})
 	if err != nil {
 		if isJSONError(err) {
-			return nil, errors.New("服务器响应无法识别，可能不是 Immich")
+			return nil, errors.New(locales.ErrBadResponse())
 		}
 		return nil, requestError(err)
 	}
@@ -169,7 +176,7 @@ func loginImmich(base, email, password string) (*account, error) {
 	switch resp.StatusCode() {
 	case http.StatusCreated:
 		if resp.JSON201 == nil || resp.JSON201.AccessToken == "" {
-			return nil, errors.New("服务器没有返回登录令牌")
+			return nil, errors.New(locales.ErrLoginToken())
 		}
 		u := resp.JSON201
 		return &account{
@@ -180,11 +187,11 @@ func loginImmich(base, email, password string) (*account, error) {
 			Token: u.AccessToken,
 		}, nil
 	case http.StatusUnauthorized:
-		return nil, errors.New(loginMessage(resp.Body, "邮箱或密码不正确"))
+		return nil, errors.New(loginMessage(resp.Body, locales.ErrLoginString()))
 	case http.StatusBadRequest:
-		return nil, errors.New(loginMessage(resp.Body, "登录请求无效"))
+		return nil, errors.New(loginMessage(resp.Body, locales.ErrLoginInvalid()))
 	case http.StatusTooManyRequests:
-		return nil, errors.New("尝试次数过多，请稍后再试")
+		return nil, errors.New(locales.ErrTooManyAttempts())
 	default:
 		return nil, responseError(resp.StatusCode(), resp.Status())
 	}
@@ -199,19 +206,19 @@ func fetchAccount(base, token string) (*account, error) {
 
 	client, err := immichClient(base, token)
 	if err != nil {
-		return nil, errors.New("地址格式不正确，请检查后重试")
+		return nil, errors.New(locales.ErrBadAddress())
 	}
 	resp, err := client.GetMyUserWithResponse(ctx)
 	if err != nil {
 		if isJSONError(err) {
-			return nil, errors.New("服务器响应无法识别，可能不是 Immich")
+			return nil, errors.New(locales.ErrBadResponse())
 		}
 		return nil, requestError(err)
 	}
 	switch resp.StatusCode() {
 	case http.StatusOK:
 		if resp.JSON200 == nil {
-			return nil, errors.New("服务器没有返回用户信息")
+			return nil, errors.New(locales.ErrNoUser())
 		}
 		u := resp.JSON200
 		return &account{
@@ -278,9 +285,9 @@ func loginMessage(body []byte, fallback string) string {
 	if json.Unmarshal(resp.Message, &msg) == nil && msg != "" {
 		switch msg {
 		case "Incorrect email or password":
-			return "邮箱或密码不正确"
+			return locales.ErrLoginString()
 		case "Password login has been disabled":
-			return "该服务器已禁用密码登录"
+			return locales.ErrPasswordDisabled()
 		}
 		return msg
 	}
@@ -296,7 +303,7 @@ func loginMessage(body []byte, fallback string) string {
 func getJSON(ctx context.Context, hc *http.Client, endpoint string, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return errors.New("地址格式不正确，请检查后重试")
+		return errors.New(locales.ErrBadAddress())
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := hc.Do(req)
@@ -310,10 +317,10 @@ func getJSON(ctx context.Context, hc *http.Client, endpoint string, dst any) err
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return errors.New("读取服务器响应失败")
+		return errors.New(locales.ErrReadResponse())
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return errors.New("服务器响应无法识别，可能不是 Immich")
+		return errors.New(locales.ErrBadResponse())
 	}
 	return nil
 }
@@ -322,11 +329,11 @@ func getJSON(ctx context.Context, hc *http.Client, endpoint string, dst any) err
 func responseError(code int, status string) error {
 	switch {
 	case code == http.StatusNotFound:
-		return errors.New("没有找到 Immich 接口，请确认服务器地址")
+		return errors.New(locales.ErrNoApi())
 	case code == http.StatusUnauthorized, code == http.StatusForbidden:
-		return fmt.Errorf("服务器拒绝了访问（%s），请确认地址", status)
+		return errors.New(locales.ErrRefused(status))
 	default:
-		return fmt.Errorf("服务器返回了 %s", status)
+		return errors.New(locales.ErrServerStatus(status))
 	}
 }
 
@@ -343,20 +350,20 @@ func isJSONError(err error) bool {
 // certificate that does not verify.
 func requestError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.New("连接超时，请检查地址和网络")
+		return errors.New(locales.ErrTimeout())
 	}
 	if _, ok := errors.AsType[*net.DNSError](err); ok {
-		return errors.New("找不到服务器，请检查地址是否拼写正确")
+		return errors.New(locales.ErrHostNotFound())
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return errors.New("服务器证书验证失败，请确认地址安全可信")
+		return errors.New(locales.ErrCertificate())
 	}
 	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Err != nil &&
 		strings.Contains(opErr.Err.Error(), "refused") {
-		return errors.New("服务器拒绝连接，请检查端口")
+		return errors.New(locales.ErrConnectionRefused())
 	}
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
 	}
-	return fmt.Errorf("无法连接到服务器：%v", err)
+	return errors.New(locales.ErrConnect(err.Error()))
 }

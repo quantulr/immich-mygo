@@ -20,6 +20,9 @@ type preferences struct {
 	// Theme is the appearance chosen in the settings, empty to follow the
 	// system's.
 	Theme string `json:"theme,omitempty"`
+	// Language is the language chosen in the settings, a BCP 47 tag, empty
+	// to follow the system's languages.
+	Language string `json:"language,omitempty"`
 }
 
 // prefsStore keeps the interface's choices in the user data directory.
