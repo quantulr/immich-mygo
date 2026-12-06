@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"immich-mygo/locales"
 )
 
 //go:embed resources/icon.png
@@ -133,7 +135,7 @@ func (l *loginState) header(c *ui.Context) {
 		})
 		ui.Column(c).Gap(2).Children(func() {
 			ui.Text(c, "Immich Mygo").FontSize(22).Bold()
-			ui.Text(c, "第三方桌面客户端").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, locales.LoginTagline()).FontSize(12).TextColor(t.TextMuted)
 		})
 	})
 }
@@ -142,25 +144,25 @@ func (l *loginState) header(c *ui.Context) {
 func (a *app) serverForm(c *ui.Context) {
 	l := &a.login
 	t := c.Theme()
-	ui.Field(c, "服务器地址", func() {
+	ui.Field(c, locales.LoginServerAddress(), func() {
 		ui.TextInput(c, &l.serverURL).
 			Placeholder("https://photos.example.com").
 			AutoFocus().
 			OnChange(a.serverURLChanged).
 			OnSubmit(a.connect)
-	}).Description("可省略 https://，带 /api 的地址也可以。").
+	}).Description(locales.LoginServerHint()).
 		Error(l.err)
 	ui.Column(c).Gap(10).Children(func() {
-		ui.PrimaryButton(c, "连接").Disabled(l.checking).OnClick(a.connect)
+		ui.PrimaryButton(c, locales.LoginConnect()).Disabled(l.checking).OnClick(a.connect)
 		if l.checking {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Label("正在检查服务器")
-				ui.Text(c, "正在检查服务器…").FontSize(12).TextColor(t.TextMuted)
+				ui.Spinner(c).Label(locales.LoginCheckingServer())
+				ui.Text(c, locales.LoginCheckingServerEllipsis()).FontSize(12).TextColor(t.TextMuted)
 			})
 		} else if l.version != "" {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(8, 8).Radius(4).Background(t.Success)
-				ui.Text(c, "已连接到 Immich "+l.version).FontSize(12).TextColor(t.Success)
+				ui.Text(c, locales.LoginConnected(l.version)).FontSize(12).TextColor(t.Success)
 			})
 		}
 	})
@@ -171,14 +173,14 @@ func (a *app) restoring(c *ui.Context) {
 	l := &a.login
 	t := c.Theme()
 	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, "正在恢复登录").FontSize(18).Bold()
+		ui.Text(c, locales.LoginRestoring()).FontSize(18).Bold()
 		ui.Text(c, l.serverURL).FontSize(12).TextColor(t.TextMuted).SingleLine()
 	})
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Spinner(c).Label("正在恢复登录")
-		ui.Text(c, "正在验证登录状态…").FontSize(12).TextColor(t.TextMuted)
+		ui.Spinner(c).Label(locales.LoginRestoring())
+		ui.Text(c, locales.LoginVerifying()).FontSize(12).TextColor(t.TextMuted)
 	})
-	ui.Button(c, "取消").OnClick(a.cancelRestore)
+	ui.Button(c, locales.CommonCancel()).OnClick(a.cancelRestore)
 }
 
 // credentials is the second step: the account on the checked server.
@@ -187,17 +189,17 @@ func (a *app) credentials(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, "账号登录").FontSize(18).Bold()
+			ui.Text(c, locales.LoginAccount()).FontSize(18).Bold()
 			server := l.serverURL
 			if l.version != "" {
 				server += " · Immich " + l.version
 			}
 			ui.Text(c, server).FontSize(12).TextColor(t.TextMuted).SingleLine()
 		})
-		ui.Button(c, "更换服务器").Disabled(l.signingIn).OnClick(a.backToServer)
+		ui.Button(c, locales.LoginChangeServer()).Disabled(l.signingIn).OnClick(a.backToServer)
 	})
 	ui.Column(c).Gap(14).Children(func() {
-		ui.Field(c, "邮箱", func() {
+		ui.Field(c, locales.LoginEmail(), func() {
 			ui.TextInput(c, &l.email).
 				Placeholder("you@example.com").
 				AutoFocus().
@@ -205,7 +207,7 @@ func (a *app) credentials(c *ui.Context) {
 				OnChange(a.credentialsChanged).
 				OnSubmit(a.signIn)
 		})
-		ui.Field(c, "密码", func() {
+		ui.Field(c, locales.LoginPassword(), func() {
 			ui.TextInput(c, &l.password).
 				Password().
 				Disabled(l.signingIn).
@@ -220,11 +222,11 @@ func (a *app) credentials(c *ui.Context) {
 		ui.Text(c, l.storageErr).FontSize(12).TextColor(t.Warning)
 	}
 	ui.Column(c).Gap(10).Children(func() {
-		ui.PrimaryButton(c, "登录").Disabled(l.signingIn).OnClick(a.signIn)
+		ui.PrimaryButton(c, locales.LoginSignIn()).Disabled(l.signingIn).OnClick(a.signIn)
 		if l.signingIn {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Label("正在登录")
-				ui.Text(c, "正在登录…").FontSize(12).TextColor(t.TextMuted)
+				ui.Spinner(c).Label(locales.LoginSigningIn())
+				ui.Text(c, locales.LoginSigningInEllipsis()).FontSize(12).TextColor(t.TextMuted)
 			})
 		}
 	})
@@ -269,7 +271,7 @@ func (a *app) restoreSession() {
 			}
 			l.dir = 1
 			l.stage = stageCredentials
-			l.storageErr = "无法读取系统凭据：" + err.Error()
+			l.storageErr = locales.LoginStorageReadFailed(err.Error())
 		})
 		return
 	}
@@ -305,12 +307,12 @@ func (a *app) restoreSession() {
 			}
 			l.dir = 1
 			l.stage = stageCredentials
-			l.loginErr = "登录已过期，请重新登录"
+			l.loginErr = locales.ErrSessionExpired()
 		default:
 			// The token may be good, the server reachable later: keep it.
 			l.dir = 1
 			l.stage = stageCredentials
-			l.loginErr = "无法恢复登录：" + err.Error()
+			l.loginErr = locales.LoginRestoreFailed(err.Error())
 		}
 	})
 }
@@ -392,11 +394,11 @@ func (a *app) signIn() {
 	}
 	email := strings.TrimSpace(l.email)
 	if email == "" {
-		l.loginErr = "请输入邮箱"
+		l.loginErr = locales.LoginEmailRequired()
 		return
 	}
 	if l.password == "" {
-		l.loginErr = "请输入密码"
+		l.loginErr = locales.LoginPasswordRequired()
 		return
 	}
 	l.loginErr = ""
@@ -426,7 +428,7 @@ func (a *app) signIn() {
 		}
 		storageErr := ""
 		if err := sessions.save(meta, user.Token); err != nil {
-			storageErr = "无法保存登录状态，下次启动需要重新登录：" + err.Error()
+			storageErr = locales.LoginSaveFailed(err.Error())
 		}
 		a.update(func() {
 			if authAttempt != l.authAttempt {
@@ -470,7 +472,7 @@ func (a *app) signOut() {
 	}
 	if err := sessions.clearToken(); err != nil {
 		log.Printf("clearing the saved token: %v", err)
-		l.storageErr = "无法清除已保存的登录状态：" + err.Error()
+		l.storageErr = locales.LoginClearFailed(err.Error())
 	} else {
 		l.storageErr = ""
 	}

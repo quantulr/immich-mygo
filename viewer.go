@@ -11,6 +11,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+
+	"immich-mygo/locales"
 )
 
 // The image page keeps this much room around the photo at fit, in DIPs, and
@@ -184,7 +186,7 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 
 // errNoThumbhash tells that Immich has no thumbhash of the asset, as for
 // one whose thumbnail job did not run: the page says the thumbnail failed.
-var errNoThumbhash = errors.New("加载缩略图失败")
+var errNoThumbhash = errors.New("no thumbhash")
 
 // loadViewerPreview loads the larger image of the asset shown, off the UI
 // thread and published through app.update.
@@ -283,7 +285,7 @@ func (a *app) toggleFavorite(v *viewer) {
 			v.favoriteBusy = false
 			if err != nil {
 				a.forgetFavoriteEcho([]string{id})
-				a.notice = "无法更新收藏：" + err.Error()
+				a.notice = locales.FavoriteUpdateFailed(err.Error())
 				return
 			}
 			v.favorite = got
@@ -617,8 +619,8 @@ func (a *app) photoPage(c *ui.Context, v *viewer) {
 			}
 		default:
 			ui.Column(c).Fill().Padding(0, panel, 0, 0).Center().Gap(10).Children(func() {
-				ui.Spinner(c).Label("正在加载图片").TextColor(ui.RGBA(255, 255, 255, 0.6))
-				ui.Text(c, "正在加载图片…").FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6))
+				ui.Spinner(c).Label(locales.LoadingImage()).TextColor(ui.RGBA(255, 255, 255, 0.6))
+				ui.Text(c, locales.LoadingImageEllipsis()).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6))
 			})
 		}
 		// The arrows keep to the stage's sides, clear of what it centers.
@@ -709,7 +711,7 @@ func (a *app) viewerVideo(c *ui.Context, v *viewer, stage ui.Rect, panel float32
 	p := a.video.player
 	ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
 		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-			ui.Video(c, p).Fill().Fit(ui.Contain).Label("视频")
+			ui.Video(c, p).Fill().Fit(ui.Contain).Label(locales.CommonVideo())
 			switch {
 			case p.Err() != nil:
 				a.viewerVideoError(c, p.Err())
@@ -741,12 +743,12 @@ func (a *app) viewerGIF(c *ui.Context, v *viewer, stage ui.Rect, panel float32) 
 		if lay.w > 0 {
 			ui.Video(c, v.gif).Absolute().Left(lay.x).Top(lay.y).
 				Width(lay.w).Height(lay.h).Fit(ui.Contain).
-				Label("动图").Transition(photoFlight(v.id))
+				Label(locales.Gif()).Transition(photoFlight(v.id))
 			return
 		}
 		// The first frame, before the stage's box is known.
 		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-			ui.Video(c, v.gif).Fill().Fit(ui.Contain).Label("动图").
+			ui.Video(c, v.gif).Fill().Fit(ui.Contain).Label(locales.Gif()).
 				Transition(photoFlight(v.id))
 		})
 	})
@@ -755,8 +757,8 @@ func (a *app) viewerGIF(c *ui.Context, v *viewer, stage ui.Rect, panel float32) 
 // viewerVideoWaiting says that the video is on its way, over its still.
 func (a *app) viewerVideoWaiting(c *ui.Context) {
 	ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
-		ui.Spinner(c).Label("正在加载视频").TextColor(ui.RGBA(255, 255, 255, 0.6))
-		ui.Text(c, "正在加载视频…").FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6))
+		ui.Spinner(c).Label(locales.LoadingVideo()).TextColor(ui.RGBA(255, 255, 255, 0.6))
+		ui.Text(c, locales.LoadingVideoEllipsis()).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6))
 	})
 }
 
@@ -769,11 +771,11 @@ func (a *app) viewerVideoError(c *ui.Context, err error) {
 				Children(func() {
 					ui.Icon(c, playIcon).Size(22, 22).TextColor(ui.RGBA(255, 255, 255, 0.55))
 				})
-			ui.Text(c, "无法播放视频").FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
+			ui.Text(c, locales.VideoPlaybackFailed()).FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
 			ui.Text(c, err.Error()).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.55)).
 				MaxWidth(420).TextAlign(ui.Center)
 			ui.Box(c).Height(4)
-			ui.PrimaryButton(c, "重试").OnClick(a.retryVideo)
+			ui.PrimaryButton(c, locales.CommonRetry()).OnClick(a.retryVideo)
 		})
 }
 
@@ -786,9 +788,9 @@ func (a *app) viewerVideoControls(c *ui.Context, p *ui.VideoPlayer, stage ui.Rec
 	ui.Row(c).Absolute().Left((stage.W-w)/2).Bottom(16).Width(w).Height(36).
 		Padding(0, 8).Gap(10).Radius(18).Background(ui.RGBA(0, 0, 0, 0.55)).
 		AlignItems(ui.Center).Children(func() {
-		icon, label := pauseIcon, "暂停"
+		icon, label := pauseIcon, locales.Pause()
 		if !p.Playing() {
-			icon, label = playIcon, "播放"
+			icon, label = playIcon, locales.Play()
 		}
 		a.viewerVideoButton(c, icon, label, a.toggleVideoPlayback)
 		if w >= 300 {
@@ -798,12 +800,12 @@ func (a *app) viewerVideoControls(c *ui.Context, p *ui.VideoPlayer, stage ui.Rec
 		}
 		sec := pos.Seconds()
 		if ui.Slider(c.Key("video-seek"), &sec, 0, max(dur.Seconds(), 0.001)).
-			Grow(1).MinWidth(0).Label("播放位置").Changed() {
+			Grow(1).MinWidth(0).Label(locales.PlaybackPosition()).Changed() {
 			p.Seek(time.Duration(sec * float64(time.Second)))
 		}
-		icon, label = soundIcon, "静音"
+		icon, label = soundIcon, locales.Mute()
 		if p.Muted() {
-			icon, label = mutedIcon, "取消静音"
+			icon, label = mutedIcon, locales.Unmute()
 		}
 		a.viewerVideoButton(c, icon, label, a.toggleVideoMuted)
 	})
@@ -902,11 +904,11 @@ func (a *app) viewerZoomBar(c *ui.Context, v *viewer, stage ui.Rect, right float
 	z := v.zoomFactor()
 	ui.Row(c).Absolute().Right(right).Bottom(16).Height(30).Padding(0, 4).Gap(2).
 		Radius(15).Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Children(func() {
-		a.viewerZoomButton(c, minusIcon, "缩小", z > 1, func() {
+		a.viewerZoomButton(c, minusIcon, locales.ZoomOut(), z > 1, func() {
 			a.zoomViewer(z/zoomStep, stage.W/2, stage.H/2, stage)
 		})
 		pct := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(6).Center().
-			Label("适应窗口").Tooltip("适应窗口").KeepFocus()
+			Label(locales.ZoomFit()).Tooltip(locales.ZoomFit()).KeepFocus()
 		fg := ui.RGBA(255, 255, 255, 0.92)
 		if z <= 1 {
 			fg = ui.RGBA(255, 255, 255, 0.55)
@@ -922,7 +924,7 @@ func (a *app) viewerZoomBar(c *ui.Context, v *viewer, stage ui.Rect, right float
 		if z > 1 && pct.Clicked() {
 			a.resetViewerZoom()
 		}
-		a.viewerZoomButton(c, plusIcon, "放大", z < maxViewerZoom, func() {
+		a.viewerZoomButton(c, plusIcon, locales.ZoomIn(), z < maxViewerZoom, func() {
 			a.zoomViewer(z*zoomStep, stage.W/2, stage.H/2, stage)
 		})
 	})
@@ -952,9 +954,9 @@ func (a *app) viewerZoomButton(c *ui.Context, icon *ui.SVG, label string, enable
 // viewerArrow is one of the round buttons that walk the page's photos; the
 // end of the timeline dims it.
 func (a *app) viewerArrow(c *ui.Context, delta int, icon *ui.SVG) {
-	label := "下一张"
+	label := locales.NextPhoto()
 	if delta < 0 {
-		label = "上一张"
+		label = locales.PreviousPhoto()
 	}
 	enabled := a.viewerNeighbor(delta)
 	b := ui.ButtonBase(c).Size(40, 40).Radius(20).Center().Label(label).Tooltip(label).
@@ -983,13 +985,13 @@ func (a *app) viewerError(c *ui.Context, v *viewer) {
 		// tells: a large broken picture says what failed.
 		ui.Column(c.Key("viewer-no-thumbhash")).Fill().Center().Gap(14).Padding(24).Children(func() {
 			ui.Icon(c, brokenImageIcon).Size(72, 72).TextColor(ui.RGBA(255, 255, 255, 0.5))
-			ui.Text(c, "加载缩略图失败").FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
+			ui.Text(c, locales.ThumbhashFailed()).FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
 		})
 		return
 	}
-	title, action, fn := "无法显示这张图片", "重试", a.reloadViewerPhoto
+	title, action, fn := locales.ViewerPhotoUnavailable(), locales.CommonRetry(), a.reloadViewerPhoto
 	if errors.Is(v.err, errSessionExpired) {
-		title, action, fn = "登录已过期", "重新登录", a.signOut
+		title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 	}
 	ui.Column(c).Fill().Center().Gap(8).Padding(24).Children(func() {
 		ui.Box(c).Size(48, 48).Radius(12).Background(ui.RGBA(255, 255, 255, 0.08)).Center().
@@ -1008,9 +1010,9 @@ func (a *app) viewerError(c *ui.Context, v *viewer) {
 // heart while the asset is a favorite, a quiet outline while it is not.
 func (a *app) favoriteButton(c *ui.Context, v *viewer) {
 	t := c.Theme()
-	label := "收藏"
+	label := locales.CommonFavorite()
 	if v.favorite {
-		label = "取消收藏"
+		label = locales.CommonUnfavorite()
 	}
 	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label).
 		KeepFocus()
@@ -1039,9 +1041,9 @@ func (a *app) favoriteButton(c *ui.Context, v *viewer) {
 // while the panel is out.
 func (a *app) detailsButton(c *ui.Context, open bool) {
 	t := c.Theme()
-	label := "详情"
+	label := locales.DetailsTitle()
 	if open {
-		label = "隐藏详情"
+		label = locales.DetailsHide()
 	}
 	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label).
 		KeepFocus()
@@ -1118,10 +1120,10 @@ func (a *app) viewerDetails(c *ui.Context, v *viewer) {
 			Exit:     &ui.Motion{XPercent: 100, X: detailsMargin, Opacity: 1},
 		}).Children(func() {
 		ui.Row(c).Height(26).Shrink(0).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "详情").FontSize(13.5).FontWeight(600).TextColor(f.ink)
+			ui.Text(c, locales.DetailsTitle()).FontSize(13.5).FontWeight(600).TextColor(f.ink)
 			ui.Spacer(c)
 			b := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().
-				Label("关闭详情").Tooltip("关闭详情").KeepFocus()
+				Label(locales.DetailsClose()).Tooltip(locales.DetailsClose()).KeepFocus()
 			if b.Pressed() {
 				b.Background(f.press)
 			} else if b.Hovered() {
@@ -1139,8 +1141,8 @@ func (a *app) viewerDetails(c *ui.Context, v *viewer) {
 			a.viewerDetailsError(c, f, v)
 		case v.details == nil:
 			ui.Column(c).Grow(1).Center().Gap(10).Children(func() {
-				ui.Spinner(c).Label("正在加载详情").TextColor(f.ink.Alpha(0.6))
-				ui.Text(c, "正在加载详情…").FontSize(11.5).TextColor(f.ink.Alpha(0.6))
+				ui.Spinner(c).Label(locales.DetailsLoading()).TextColor(f.ink.Alpha(0.6))
+				ui.Text(c, locales.DetailsLoadingEllipsis()).FontSize(11.5).TextColor(f.ink.Alpha(0.6))
 			})
 		default:
 			ui.Scroll(c).Grow(1).Children(func() {
@@ -1162,7 +1164,7 @@ func (a *app) viewerDetails(c *ui.Context, v *viewer) {
 					}
 					if d := v.details; d != nil && len(d.Albums) > 0 {
 						ui.Column(c).Gap(4).Children(func() {
-							ui.Text(c, "相册").FontSize(10.5).
+							ui.Text(c, locales.CommonAlbums()).FontSize(10.5).
 								TextColor(f.ink.Alpha(0.55))
 							for _, al := range d.Albums {
 								a.detailAlbumRow(c, f, al)
@@ -1179,7 +1181,7 @@ func (a *app) viewerDetails(c *ui.Context, v *viewer) {
 // to the clipboard.
 func (a *app) detailCopyButton(c *ui.Context, f detailFaces, value string) {
 	b := ui.ButtonBase(c).Size(18, 18).Shrink(0).Radius(4).Center().
-		Label("复制文件名").Tooltip("复制文件名")
+		Label(locales.DetailsCopyFilename()).Tooltip(locales.DetailsCopyFilename())
 	if b.Pressed() {
 		b.Background(f.press)
 	} else if b.Hovered() {
@@ -1192,7 +1194,7 @@ func (a *app) detailCopyButton(c *ui.Context, f detailFaces, value string) {
 	b.Children(func() { ui.Icon(c, copyIcon).Size(12, 12).TextColor(fg) })
 	if b.Clicked() {
 		c.WriteClipboard(value)
-		c.Toast("已复制文件名")
+		c.Toast(locales.DetailsFilenameCopied())
 	}
 }
 
@@ -1201,7 +1203,7 @@ func (a *app) detailCopyButton(c *ui.Context, f detailFaces, value string) {
 func (a *app) detailAlbumRow(c *ui.Context, f detailFaces, al assetAlbum) {
 	row := ui.Row(c).Height(40).Padding(4).Gap(8).Radius(8).AlignItems(ui.Center).
 		Background(f.row).Cursor(ui.CursorPointer).
-		Label("打开相册 " + al.Name)
+		Label(locales.AlbumOpenPhoto(al.Name))
 	if row.Hovered() {
 		row.Background(f.rowHover)
 	}
@@ -1219,7 +1221,7 @@ func (a *app) detailAlbumRow(c *ui.Context, f detailFaces, al assetAlbum) {
 			ui.Text(c, al.Name).FontSize(12).SingleLine().Ellipsis("…").
 				TextColor(f.ink)
 			if al.Count > 0 {
-				ui.Text(c, fmt.Sprintf("%d 项", al.Count)).FontSize(10.5).
+				ui.Text(c, locales.CountItems(al.Count)).FontSize(10.5).
 					TextColor(f.ink.Alpha(0.55))
 			}
 		})
@@ -1265,9 +1267,9 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 // viewerDetailsError tells why the details did not come, and offers to try
 // again.
 func (a *app) viewerDetailsError(c *ui.Context, f detailFaces, v *viewer) {
-	title, action, fn := "无法加载详情", "重试", func() { a.loadDetails(v) }
+	title, action, fn := locales.DetailsFailed(), locales.CommonRetry(), func() { a.loadDetails(v) }
 	if errors.Is(v.detailsErr, errSessionExpired) {
-		title, action, fn = "登录已过期", "重新登录", a.signOut
+		title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 	}
 	ui.Column(c).Grow(1).Center().Gap(8).Padding(8).Children(func() {
 		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(f.ink)
@@ -1301,32 +1303,32 @@ func (v *viewer) detailRows() []detailRow {
 		}
 	}
 	if d.Name != "" {
-		rows = append(rows, detailRow{label: "文件名", value: d.Name, copyable: true})
+		rows = append(rows, detailRow{label: locales.DetailFilename(), value: d.Name, copyable: true})
 	}
 	if !d.Taken.IsZero() {
-		taken := d.Taken.Format("2006年1月2日 15:04")
+		taken := formatDate(d.Taken, "yMMMdjm")
 		if d.TimeZone != "" {
 			taken += " · " + d.TimeZone
 		}
-		add("拍摄时间", taken)
+		add(locales.DetailTaken(), taken)
 	}
 	if d.Width > 0 && d.Height > 0 {
 		size := fmt.Sprintf("%d × %d", d.Width, d.Height)
 		if mp := float64(d.Width) * float64(d.Height) / 1e6; mp >= 0.1 {
 			size += fmt.Sprintf(" · %.1f MP", mp)
 		}
-		add("尺寸", size)
+		add(locales.DetailDimensions(), size)
 	}
 	if d.Size > 0 {
-		add("大小", byteSize(d.Size))
+		add(locales.DetailSize(), byteSize(d.Size))
 	}
-	add("相机", cameraName(d.Make, d.Model))
-	add("镜头", d.Lens)
-	add("曝光", exposureLine(d))
-	add("位置", locationLine(d))
-	add("描述", d.Description)
+	add(locales.DetailCamera(), cameraName(d.Make, d.Model))
+	add(locales.DetailLens(), d.Lens)
+	add(locales.DetailExposure(), exposureLine(d))
+	add(locales.DetailLocation(), locationLine(d))
+	add(locales.DetailDescription(), d.Description)
 	if d.Duration > 0 {
-		add("时长", durationLabel(d.Duration))
+		add(locales.DetailDuration(), durationLabel(d.Duration))
 	}
 	return rows
 }
@@ -1353,7 +1355,7 @@ func exposureLine(d *assetDetails) string {
 	}
 	if e := strings.TrimSpace(d.Exposure); e != "" {
 		if _, err := strconv.ParseFloat(e, 64); err == nil {
-			e += " 秒"
+			e = locales.ExposureSeconds(e)
 		}
 		parts = append(parts, e)
 	}
@@ -1399,7 +1401,7 @@ func byteSize(n int64) string {
 
 // viewerVideoMark notes that the still is a video's, and how long it runs.
 func (a *app) viewerVideoMark(c *ui.Context, ms int) {
-	text := "视频"
+	text := locales.CommonVideo()
 	if ms > 0 {
 		text += " · " + durationLabel(ms)
 	}
@@ -1492,7 +1494,7 @@ func (a *app) viewerLiveMark(c *ui.Context) {
 	ui.Row(c).Absolute().Left(20).Bottom(20).Height(26).Padding(0, 10).Gap(5).Radius(13).
 		Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, livePhotoIcon).Size(13, 13).TextColor(ui.Hex("#ffffff"))
-		ui.Text(c, "实况照片").FontSize(11.5).TextColor(ui.Hex("#ffffff"))
+		ui.Text(c, locales.CommonLivePhoto()).FontSize(11.5).TextColor(ui.Hex("#ffffff"))
 	})
 }
 
@@ -1501,7 +1503,7 @@ func (a *app) viewerLiveMark(c *ui.Context) {
 func (a *app) viewerCaption() (title, week string) {
 	if v := a.main.viewer; v != nil {
 		if v.feed == &a.main.results.feed {
-			return "搜索", ""
+			return locales.CommonSearch(), ""
 		}
 		return bucketTitle(v.dayKey, time.Now())
 	}

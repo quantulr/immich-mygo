@@ -87,8 +87,12 @@ func (a *app) update(fn func()) {
 
 func main() {
 	a := &app{}
+	// Windows draw anew in another language; the titles, set once, are
+	// made again in it.
+	mygo.App.OnLocaleChanged(func(string) { a.retitleWindows() })
 	mygo.App.WhenReady(func() {
 		a.prepareSession()
+		mygo.App.SetLocale(a.preferences.Language)
 		// A saved session opens the window at the main view's size; the
 		// login card stays small.
 		opts := mygo.WindowOptions{

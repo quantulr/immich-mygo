@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 
 	"immich-mygo/immichapi"
+	"immich-mygo/locales"
 )
 
 // bulkTimeout is how long a change to many assets may wait: adding them to
@@ -22,7 +22,7 @@ const bulkTimeout = 30 * time.Second
 func renameAlbumOnServer(base, token, id, name string) error {
 	albumID, err := uuid.Parse(id)
 	if err != nil {
-		return errors.New("相册的编号无效，请刷新")
+		return errors.New(locales.ErrAlbumID())
 	}
 	client, err := immichClient(base, token)
 	if err != nil {
@@ -35,7 +35,7 @@ func renameAlbumOnServer(base, token, id, name string) error {
 	if err != nil {
 		return requestError(err)
 	}
-	return statusErr(resp.StatusCode(), resp.Status(), "没有找到相册，请刷新")
+	return statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoAlbums())
 }
 
 // deleteAlbumOnServer removes the album id from the server. The album's
@@ -43,7 +43,7 @@ func renameAlbumOnServer(base, token, id, name string) error {
 func deleteAlbumOnServer(base, token, id string) error {
 	albumID, err := uuid.Parse(id)
 	if err != nil {
-		return errors.New("相册的编号无效，请刷新")
+		return errors.New(locales.ErrAlbumID())
 	}
 	client, err := immichClient(base, token)
 	if err != nil {
@@ -61,9 +61,9 @@ func deleteAlbumOnServer(base, token, id string) error {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return errSessionExpired
 	case http.StatusNotFound:
-		return errors.New("没有找到相册，请刷新")
+		return errors.New(locales.ErrNoAlbums())
 	default:
-		return fmt.Errorf("服务器返回了 %s", resp.Status())
+		return errors.New(locales.ErrServerStatus(resp.Status()))
 	}
 }
 
@@ -80,11 +80,11 @@ type albumAddResult struct {
 func addAssetsToAlbum(base, token, albumID string, ids []string) (albumAddResult, error) {
 	album, err := uuid.Parse(albumID)
 	if err != nil {
-		return albumAddResult{}, errors.New("相册的编号无效，请刷新")
+		return albumAddResult{}, errors.New(locales.ErrAlbumID())
 	}
 	assets := assetIDs(ids)
 	if len(assets) == 0 {
-		return albumAddResult{}, errors.New("没有可添加的照片")
+		return albumAddResult{}, errors.New(locales.ErrAlbumNoPhotos())
 	}
 	client, err := immichClientTimeout(base, token, bulkTimeout)
 	if err != nil {
@@ -97,7 +97,7 @@ func addAssetsToAlbum(base, token, albumID string, ids []string) (albumAddResult
 	if err != nil {
 		return albumAddResult{}, requestError(err)
 	}
-	if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到相册，请刷新"); err != nil {
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoAlbums()); err != nil {
 		return albumAddResult{}, err
 	}
 	var res albumAddResult
@@ -112,7 +112,7 @@ func addAssetsToAlbum(base, token, albumID string, ids []string) (albumAddResult
 		}
 	}
 	if res.Added == 0 && res.Duplicates == 0 {
-		return res, errors.New("相册没有接受这些照片")
+		return res, errors.New(locales.ErrAlbumRejected())
 	}
 	return res, nil
 }
@@ -123,11 +123,11 @@ func addAssetsToAlbum(base, token, albumID string, ids []string) (albumAddResult
 func removeAssetsFromAlbum(base, token, albumID string, ids []string) ([]string, error) {
 	album, err := uuid.Parse(albumID)
 	if err != nil {
-		return nil, errors.New("相册的编号无效，请刷新")
+		return nil, errors.New(locales.ErrAlbumID())
 	}
 	assets := assetIDs(ids)
 	if len(assets) == 0 {
-		return nil, errors.New("没有可移除的照片")
+		return nil, errors.New(locales.ErrAlbumNoPhotosRemove())
 	}
 	client, err := immichClientTimeout(base, token, bulkTimeout)
 	if err != nil {
@@ -140,7 +140,7 @@ func removeAssetsFromAlbum(base, token, albumID string, ids []string) ([]string,
 	if err != nil {
 		return nil, requestError(err)
 	}
-	if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到相册，请刷新"); err != nil {
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoAlbums()); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
@@ -158,7 +158,7 @@ func removeAssetsFromAlbum(base, token, albumID string, ids []string) ([]string,
 		}
 	}
 	if len(removed) == 0 {
-		return nil, errors.New("相册没有移除这些照片")
+		return nil, errors.New(locales.ErrAlbumNotRemoved())
 	}
 	return removed, nil
 }
@@ -169,12 +169,11 @@ func albumAddNotice(name string, res albumAddResult, total int) string {
 	failed := total - res.Added - res.Duplicates
 	switch {
 	case failed > 0:
-		return fmt.Sprintf("已向「%s」添加 %d 项，%d 项未能添加", name, res.Added, failed)
+		return locales.AlbumAddPartial(name, res.Added, failed)
 	case res.Added == 0:
-		return fmt.Sprintf("这些照片已在「%s」中", name)
+		return locales.AlbumAddAlready(name)
 	case res.Duplicates > 0:
-		return fmt.Sprintf("已向「%s」添加 %d 项，%d 项已在相册中",
-			name, res.Added, res.Duplicates)
+		return locales.AlbumAddPartialAlready(name, res.Added, res.Duplicates)
 	}
-	return fmt.Sprintf("已向「%s」添加 %d 项", name, res.Added)
+	return locales.AlbumAddDone(name, res.Added)
 }

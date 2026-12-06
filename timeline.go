@@ -10,10 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
 
 	"immich-mygo/immichapi"
+	"immich-mygo/locales"
 )
 
 // timelineDay is a day of the timeline: how many assets it holds, and the
@@ -150,11 +152,11 @@ func fetchTimelineDays(base, token string, src timelineSource) ([]*timelineDay, 
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到时间线，请确认服务器地址与版本"); err != nil {
+		locales.ErrNoTimeline()); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return nil, errors.New("服务器没有返回时间线")
+		return nil, errors.New(locales.ErrNoTimelineData())
 	}
 
 	days := make([]*timelineDay, 0, len(*resp.JSON200))
@@ -224,11 +226,11 @@ func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, buc
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到这个月的照片，请刷新时间线"); err != nil {
+		locales.ErrMonthPhotos()); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return nil, errors.New("服务器没有返回照片")
+		return nil, errors.New(locales.ErrNoAssets())
 	}
 
 	d := resp.JSON200
@@ -339,11 +341,11 @@ func fetchClipEnabled(base, token string) (bool, error) {
 	if err != nil {
 		return false, requestError(err)
 	}
-	if err := statusErr(resp.StatusCode(), resp.Status(), "无法读取服务器配置"); err != nil {
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrConfigRead()); err != nil {
 		return false, err
 	}
 	if resp.JSON200 == nil {
-		return false, errors.New("服务器没有返回配置")
+		return false, errors.New(locales.ErrNoConfig())
 	}
 	return resp.JSON200.MachineLearning.Clip.Enabled, nil
 }
@@ -377,9 +379,9 @@ func fetchSearchPage(base, token string, req searchRequest, page int) (photos []
 			return nil, 0, 0, requestError(err)
 		}
 		if resp.StatusCode() == http.StatusBadRequest {
-			return nil, 0, 0, errors.New("服务器未开启智能搜索，请改用文件名或 OCR 搜索")
+			return nil, 0, 0, errors.New(locales.ErrSmartSearchOff())
 		}
-		if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到搜索结果，请重试"); err != nil {
+		if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoSearchResults()); err != nil {
 			return nil, 0, 0, err
 		}
 		return searchPageAssets(resp.JSON200)
@@ -408,7 +410,7 @@ func fetchSearchPage(base, token string, req searchRequest, page int) (photos []
 	if err != nil {
 		return nil, 0, 0, requestError(err)
 	}
-	if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到搜索结果，请重试"); err != nil {
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoSearchResults()); err != nil {
 		return nil, 0, 0, err
 	}
 	return searchPageAssets(resp.JSON200)
@@ -467,7 +469,7 @@ func searchAlbumParams(req searchRequest) (ids *[]uuid.UUID, notInAlbum *bool) {
 // the timeline, and reads where the page after it begins.
 func searchPageAssets(dto *immichapi.SearchResponseDto) (photos []*photo, total, next int, err error) {
 	if dto == nil {
-		return nil, 0, 0, errors.New("服务器没有返回搜索结果")
+		return nil, 0, 0, errors.New(locales.ErrSearchResults())
 	}
 	assets := dto.Assets
 	photos = make([]*photo, 0, len(assets.Items))
@@ -527,11 +529,11 @@ func fetchAlbums(base, token string) ([]*album, error) {
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到相册，请刷新"); err != nil {
+		locales.ErrNoAlbums()); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return nil, errors.New("服务器没有返回相册")
+		return nil, errors.New(locales.ErrServerNoAlbums())
 	}
 
 	albums := make([]*album, 0, len(*resp.JSON200))
@@ -570,25 +572,25 @@ func fetchAvatar(base, token, id string) (*ui.Bitmap, error) {
 	if err != nil {
 		return nil, requestError(err)
 	}
-	if err := statusErr(resp.StatusCode(), resp.Status(), "没有找到头像"); err != nil {
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoAvatar()); err != nil {
 		return nil, err
 	}
 	bm, err := ui.DecodeBitmap(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("无法读取头像：%v", err)
+		return nil, errors.New(locales.ErrAvatarRead(err.Error()))
 	}
 	return bm, nil
 }
 
 // fetchThumbnail returns the thumbnail of an asset.
 func fetchThumbnail(base, token, id string) (*ui.Bitmap, error) {
-	return fetchAssetImage(base, token, id, immichapi.AssetMediaSizeThumbnail, "缩略图")
+	return fetchAssetImage(base, token, id, immichapi.AssetMediaSizeThumbnail, locales.MediaThumbnail())
 }
 
 // fetchPreview returns the larger image of an asset, as the image page
 // shows it: the size Immich keeps for the screen, short of the original's.
 func fetchPreview(base, token, id string) (*ui.Bitmap, error) {
-	return fetchAssetImage(base, token, id, immichapi.AssetMediaSizePreview, "图片")
+	return fetchAssetImage(base, token, id, immichapi.AssetMediaSizePreview, locales.MediaImage())
 }
 
 // fetchAssetThumbhash returns the thumbhash Immich keeps of an asset, nil
@@ -610,11 +612,11 @@ func fetchAssetThumbhash(base, token, id string) (*string, error) {
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到这个资源，可能已被删除，或当前账号无权访问"); err != nil {
+		locales.ErrAssetNotFound()); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return nil, errors.New("服务器没有返回资源信息")
+		return nil, errors.New(locales.ErrNoAssetInfo())
 	}
 	return resp.JSON200.Thumbhash, nil
 }
@@ -637,12 +639,12 @@ func fetchAssetImage(base, token, id string, size immichapi.AssetMediaSize, what
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到"+what+"，可能已被删除，或当前账号无权访问"); err != nil {
+		locales.ErrNotFoundOf(what)); err != nil {
 		return nil, err
 	}
 	bm, err := ui.DecodeBitmap(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("无法读取%s：%v", what, err)
+		return nil, errors.New(locales.ErrReadOf(what, err.Error()))
 	}
 	return bm, nil
 }
@@ -674,12 +676,12 @@ func fetchGIF(base, token, id string) (ui.VideoDecoder, error) {
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到原图，可能已被删除，或当前账号无权访问"); err != nil {
+		locales.ErrNoOriginal()); err != nil {
 		return nil, err
 	}
 	dec, err := ui.NewGIFDecoder(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("无法读取动图：%v", err)
+		return nil, errors.New(locales.ErrGifRead(err.Error()))
 	}
 	return dec, nil
 }
@@ -704,11 +706,11 @@ func fetchAssetDetails(base, token, id string) (*assetDetails, error) {
 		return nil, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到这个资源，可能已被删除，或当前账号无权访问"); err != nil {
+		locales.ErrAssetNotFound()); err != nil {
 		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return nil, errors.New("服务器没有返回详情")
+		return nil, errors.New(locales.ErrNoDetails())
 	}
 
 	d := resp.JSON200
@@ -782,7 +784,7 @@ func setAssetFavorite(base, token, id string, favorite bool) (bool, error) {
 		return false, requestError(err)
 	}
 	if err := statusErr(resp.StatusCode(), resp.Status(),
-		"没有找到这个资源，可能已被删除，或当前账号无权访问"); err != nil {
+		locales.ErrAssetNotFound()); err != nil {
 		return false, err
 	}
 	if resp.JSON200 != nil {
@@ -796,7 +798,7 @@ func setAssetFavorite(base, token, id string, favorite bool) (bool, error) {
 func setAssetsFavorite(base, token string, ids []string, favorite bool) error {
 	assets := assetIDs(ids)
 	if len(assets) == 0 {
-		return errors.New("没有可用的照片")
+		return errors.New(locales.ErrNoPhotos())
 	}
 	client, err := immichClientTimeout(base, token, bulkTimeout)
 	if err != nil {
@@ -817,7 +819,7 @@ func setAssetsFavorite(base, token string, ids []string, favorite bool) error {
 func moveAssetsToTrash(base, token string, ids []string) error {
 	assets := assetIDs(ids)
 	if len(assets) == 0 {
-		return errors.New("没有可用的照片")
+		return errors.New(locales.ErrNoPhotos())
 	}
 	client, err := immichClientTimeout(base, token, bulkTimeout)
 	if err != nil {
@@ -853,9 +855,9 @@ func bulkStatusErr(code int, status string) error {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return errSessionExpired
 	case http.StatusNotFound:
-		return errors.New("没有找到这些照片，可能已被删除")
+		return errors.New(locales.ErrPhotosNotFound())
 	default:
-		return fmt.Errorf("服务器返回了 %s", status)
+		return errors.New(locales.ErrServerStatus(status))
 	}
 }
 
@@ -883,25 +885,37 @@ func floatOf(p *float64) float64 {
 	return *p
 }
 
-// weekdays are the days of the week as the timeline's headings show them.
-var weekdays = [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+// appLocale is the language the app shows; before MyGo resolves one, it is
+// the source language of the catalogs, which their messages fall back to.
+func appLocale() string {
+	if tag := i18n.Locale(); tag != "" {
+		return tag
+	}
+	return locales.Catalog.Source()
+}
+
+// formatDate writes a date in the app's language: its fields in the order
+// and the words of that language.
+func formatDate(t time.Time, skeleton string) string {
+	return i18n.FormatDate(appLocale(), t, i18n.DateOptions{Skeleton: skeleton})
+}
 
 // bucketTitle is the heading of a day of the timeline: its date, or the
 // month or the year of a coarser bucket, and the day of the week of a day.
 func bucketTitle(bucket string, now time.Time) (title, week string) {
 	if t, err := time.Parse("2006-01-02", bucket); err == nil {
 		if t.Year() == now.Year() {
-			title = t.Format("1月2日")
+			title = formatDate(t, "MMMd")
 		} else {
-			title = t.Format("2006年1月2日")
+			title = formatDate(t, "yMMMd")
 		}
-		return title, weekdays[t.Weekday()]
+		return title, formatDate(t, "EEE")
 	}
 	if t, err := time.Parse("2006-01", bucket); err == nil {
-		return t.Format("2006年1月"), ""
+		return formatDate(t, "yMMMM"), ""
 	}
 	if t, err := time.Parse("2006", bucket); err == nil {
-		return t.Format("2006年"), ""
+		return locales.YearTitle(t.Format("2006")), ""
 	}
 	return bucket, ""
 }
@@ -914,9 +928,9 @@ func bucketMonthTitle(bucket string, now time.Time) string {
 		return bucket
 	}
 	if t.Year() == now.Year() {
-		return t.Format("1月")
+		return formatDate(t, "MMM")
 	}
-	return t.Format("2006年1月")
+	return formatDate(t, "yMMMM")
 }
 
 // durationLabel is how long a video runs, as a badge tells it: minutes and
@@ -941,6 +955,6 @@ func statusErr(code int, status, missing string) error {
 	case code == http.StatusNotFound:
 		return errors.New(missing)
 	default:
-		return fmt.Errorf("服务器返回了 %s", status)
+		return errors.New(locales.ErrServerStatus(status))
 	}
 }
