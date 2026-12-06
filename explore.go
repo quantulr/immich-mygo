@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"immich-mygo/immichapi"
@@ -12,8 +14,8 @@ import (
 )
 
 // memory is one memory: the day it marks, the year it remembers, how many
-// assets it holds, the first of them as its cover, and whether the account
-// saved it.
+// assets it holds, the first of them as its cover, whether the account saved
+// it, and when the server first shows it.
 type memory struct {
 	ID     string
 	Year   int
@@ -21,8 +23,15 @@ type memory struct {
 	Cover  *photo
 	Saved  bool
 	At     time.Time
+	ShowAt *time.Time
 	Type   immichapi.MemoryType
 	Person string
+}
+
+// memoryUpcoming tells whether the server shows a memory only later, as the
+// Immich web client groups memories: those it has not shown yet come first.
+func memoryUpcoming(m *memory, now time.Time) bool {
+	return m.ShowAt != nil && m.ShowAt.After(now)
 }
 
 // memoryLaneTitle names a memory as the Immich web client does: how many
@@ -74,10 +83,11 @@ type exploreState struct {
 	// open is the page showing: the section's own, or the people's or the
 	// memories' page.
 	open exploreOpen
-	// peopleGrid and memoriesGrid scroll the pages of their own, keeping
-	// their place as they show.
-	peopleGrid   ui.GridState
-	memoriesGrid ui.GridState
+	// filtersOpen shows the memories page's filter panel under the title
+	// bar's button.
+	filtersOpen bool
+	// peopleGrid scrolls the people's page, keeping its place as it shows.
+	peopleGrid ui.GridState
 }
 
 // The Explore page's spacing and sizes, in DIPs. explorePeoplePreview bounds
@@ -108,7 +118,9 @@ const (
 	explorePagePersonH    = 116
 	explorePagePersonFace = 72
 
-	explorePageMemoryW = 260
+	// memoryPageCols is how many tiles the memories' page shows in a row,
+	// across its width, as the Immich web client shows them on a wide window.
+	memoryPageCols     = 3
 	explorePageMemoryH = 196
 
 	// memoryFetchSize is how many memories the page asks for at once, as
@@ -118,9 +130,11 @@ const (
 
 // fetchMemories reads the account's memories and how many there are, as the
 // Immich web client reads them: the newest memoryFetchSize, in order, over
-// all dates and types, and the count of them all. Only On This Day lanes of
-// today would be a handful, one a year.
-func fetchMemories(base, token string) ([]*memory, int, error) {
+// all dates and types, and the count of them all. The upcoming ones come
+// first, as the server orders them, for the memories' page to group them.
+// Unless showUpcoming says so, the memories the server shows later are left
+// out, as the web client's filter leaves them out by default.
+func fetchMemories(base, token string, showUpcoming bool) ([]*memory, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
@@ -129,13 +143,15 @@ func fetchMemories(base, token string) ([]*memory, int, error) {
 		return nil, 0, err
 	}
 	order := immichapi.MemorySearchOrderDesc
-	// The web client leaves upcoming memories out by default; the page
-	// follows it, so that both show the memories that have shown.
-	isUpcoming := false
 	size, page := memoryFetchSize, 1
-	resp, err := client.SearchMemoriesWithResponse(ctx, &immichapi.SearchMemoriesParams{
-		IsUpcoming: &isUpcoming, Order: &order, Page: &page, Size: &size,
-	})
+	params := &immichapi.SearchMemoriesParams{Order: &order, Page: &page, Size: &size}
+	statsParams := &immichapi.MemoriesStatisticsParams{Order: &order}
+	if !showUpcoming {
+		isUpcoming := false
+		params.IsUpcoming = &isUpcoming
+		statsParams.IsUpcoming = &isUpcoming
+	}
+	resp, err := client.SearchMemoriesWithResponse(ctx, params)
 	if err != nil {
 		return nil, 0, requestError(err)
 	}
@@ -158,13 +174,14 @@ func fetchMemories(base, token string) ([]*memory, int, error) {
 			year = d.MemoryAt.Year()
 		}
 		m := &memory{
-			ID:    d.Id.String(),
-			Year:  year,
-			Count: len(d.Assets),
-			Cover: &photo{ID: d.Assets[0].Id.String()},
-			Saved: d.IsSaved,
-			At:    d.MemoryAt,
-			Type:  d.Type,
+			ID:     d.Id.String(),
+			Year:   year,
+			Count:  len(d.Assets),
+			Cover:  &photo{ID: d.Assets[0].Id.String()},
+			Saved:  d.IsSaved,
+			At:     d.MemoryAt,
+			ShowAt: d.ShowAt,
+			Type:   d.Type,
 		}
 		if d.Data.PersonName != nil {
 			m.Person = *d.Data.PersonName
@@ -175,8 +192,7 @@ func fetchMemories(base, token string) ([]*memory, int, error) {
 	// cover memories beyond the fetched page; when they do not come, the
 	// page counts what it holds.
 	total := len(memories)
-	if stats, err := client.MemoriesStatisticsWithResponse(ctx,
-		&immichapi.MemoriesStatisticsParams{IsUpcoming: &isUpcoming, Order: &order}); err == nil &&
+	if stats, err := client.MemoriesStatisticsWithResponse(ctx, statsParams); err == nil &&
 		stats.JSON200 != nil && stats.JSON200.Total > total {
 		total = stats.JSON200.Total
 	}
@@ -196,6 +212,7 @@ func (a *app) loadExplore() {
 	attempt := ex.attempt
 	day := time.Now().Format("2006-01-02")
 	base, token := a.login.serverURL, a.login.user.Token
+	showUpcoming := a.preferences.ShowUpcomingMemories
 	old := make(map[string]*photo, len(ex.memories))
 	for _, m := range ex.memories {
 		if m.Cover != nil {
@@ -203,7 +220,7 @@ func (a *app) loadExplore() {
 		}
 	}
 	go func() {
-		memories, total, err := fetchMemories(base, token)
+		memories, total, err := fetchMemories(base, token, showUpcoming)
 		a.update(func() {
 			if attempt != ex.attempt {
 				return
@@ -252,6 +269,57 @@ func (a *app) retryExploreMemories() {
 func (a *app) retryExplorePeople() {
 	a.main.people.err = nil
 	a.loadPeople()
+}
+
+// memoriesUpcomingChanged keeps the memories page's filter choice, and asks
+// for the memories again for it: with the memories the server shows later,
+// or without them, as the Immich web client's filter does.
+func (a *app) memoriesUpcomingChanged() {
+	if err := appPrefs.save(a.preferences); err != nil {
+		log.Printf("saving the preferences: %v", err)
+	}
+	// A load on its way read the old choice: the load after it reads the
+	// new one, and this one starts at once when nothing is loading.
+	a.main.explore.stale = true
+	a.loadExplore()
+}
+
+// memoriesFilterControl is the title bar's filter button over the memories
+// page, and the panel it opens: whether to show the memories the server has
+// not shown yet, as the Immich web client offers.
+func (a *app) memoriesFilterControl(c *ui.Context) {
+	ex := &a.main.explore
+	t := c.Theme()
+	label := locales.SearchFilters()
+	b := ui.ButtonBase(c.Key("explore-memories-filter")).Size(28, 26).Radius(6).
+		Center().Label(label).Tooltip(label)
+	switch {
+	case b.Pressed():
+		b.Background(t.SurfacePressed)
+	case ex.filtersOpen, b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	b.Children(func() { ui.Icon(c, filterIcon).Size(15, 15).TextColor(t.TextMuted) })
+	if b.Clicked() {
+		ex.filtersOpen = !ex.filtersOpen
+	}
+	ui.PopoverBase(c, b, &ex.filtersOpen, func(panel ui.Element) {
+		panel.AttachTo(b, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(6, 0, 0, 0).
+			Width(280).Clip().Radius(14).Padding(14).Material(glass.Glass{})
+		panel.Children(func() {
+			ui.Column(c).FillWidth().Gap(10).Children(func() {
+				ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(t.Text)
+				ui.Row(c).FillWidth().Height(24).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, locales.MemoriesShowUpcoming()).FontSize(12.5).
+						TextColor(t.Text).Grow(1).MinWidth(0)
+					ui.Switch(c.Key("explore-memories-show-upcoming"),
+						&a.preferences.ShowUpcomingMemories).
+						Label(locales.MemoriesShowUpcoming()).
+						OnChange(a.memoriesUpcomingChanged)
+				})
+			})
+		})
+	})
 }
 
 // explorePage shows the Explore section: its own page, or the people's or
@@ -328,9 +396,17 @@ func (a *app) memoryCard(c *ui.Context, m *memory) {
 // memoryTile shows one memory in the memories' page: its cover filling a
 // cell of the page's grid.
 func (a *app) memoryTile(c *ui.Context, m *memory) {
-	cover := ui.Box(c.Key("explore-all-memory-" + m.ID)).Fill().Radius(12).Clip().
+	cover := ui.Box(c.Key("explore-all-memory-" + m.ID)).
+		Height(explorePageMemoryH).Radius(12).Clip().
 		Background(c.Theme().SurfaceHover)
 	a.memoryCover(c, cover, m)
+}
+
+// memoryGroupTitle names a group of the memories' page across its grid, as
+// the Immich web client names the memories it has not shown yet and the rest.
+func (a *app) memoryGroupTitle(c *ui.Context, key, title string) {
+	ui.Text(c.Key(key), title).ColumnSpan(memoryPageCols).
+		FontSize(15).FontWeight(600).TextColor(c.Theme().Text)
 }
 
 // memoryCover fills a memory's card with its thumbnail, the heart of a
@@ -487,12 +563,14 @@ func (a *app) openExplorePeople() {
 // unless they loaded already.
 func (a *app) openExploreMemories() {
 	a.main.explore.open = exploreOpenMemories
+	a.main.explore.filtersOpen = false
 	a.loadExploreIfNeeded()
 }
 
 // closeExplorePage returns from a page the section opened to its own.
 func (a *app) closeExplorePage() {
 	a.main.explore.open = exploreHome
+	a.main.explore.filtersOpen = false
 }
 
 // explorePeoplePage shows every person the account knows, a round face and
@@ -535,7 +613,9 @@ func (a *app) explorePersonCell(c *ui.Context, p *person) {
 }
 
 // exploreMemoriesPage shows every memory the account holds, a tile each, in
-// a grid across the page.
+// a grid across the page. As the Immich web client groups them, the memories
+// the server has not shown yet come first under their own name, and the rest
+// under theirs; without an upcoming memory the page has no group names.
 func (a *app) exploreMemoriesPage(c *ui.Context) {
 	ex := &a.main.explore
 	switch {
@@ -551,12 +631,33 @@ func (a *app) exploreMemoriesPage(c *ui.Context) {
 		a.emptyState(c, photosIcon, locales.ExploreMemoriesEmpty(), "",
 			locales.CommonRefresh(), a.retryExploreMemories)
 	default:
-		ui.Column(c).Fill().
-			Padding(explorePad, explorePad, explorePad+12, explorePad).Children(func() {
-			ui.GridView(c, &a.main.explore.memoriesGrid, len(ex.memories),
-				explorePageMemoryW, explorePageMemoryH, func(i int) {
-					a.memoryTile(c, ex.memories[i])
-				}).Grow(1).MinHeight(0)
+		now := time.Now()
+		upcoming := 0
+		for _, m := range ex.memories {
+			if memoryUpcoming(m, now) {
+				upcoming++
+			}
+		}
+		ui.Column(c).Fill().Children(func() {
+			ui.Scroll(c.Key("explore-memories-page")).Grow(1).MinHeight(0).Children(func() {
+				ui.Column(c).FillWidth().
+					Padding(explorePad, explorePad, explorePad+12, explorePad).Children(func() {
+					ui.Grid(c).FillWidth().Columns(memoryPageCols).Gap(memoryCardGap).
+						Children(func() {
+							if upcoming > 0 {
+								a.memoryGroupTitle(c, "explore-memories-upcoming",
+									locales.MemoriesUpcoming())
+							}
+							for i, m := range ex.memories {
+								if upcoming > 0 && i == upcoming {
+									a.memoryGroupTitle(c, "explore-memories-current",
+										locales.MemoriesCurrent())
+								}
+								a.memoryTile(c, m)
+							}
+						})
+				})
+			})
 		})
 	}
 }

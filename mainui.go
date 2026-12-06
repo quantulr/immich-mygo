@@ -439,6 +439,7 @@ var (
 	favoritesOnIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M8 13.1S2.6 9.8 2.6 6.2A3 3 0 0 1 8 4.3a3 3 0 0 1 5.4 1.9c0 3.6-5.4 6.9-5.4 6.9z"/></svg>`))
 	albumsIcon      = svgIcon(`<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M2.5 10l3-2.4 2.4 1.9 2-1.4 3.6 2.4"/>`)
 	exploreIcon     = svgIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M6.1 9.9l1.2-3.5 3.5-1.2-1.2 3.5z"/>`)
+	filterIcon      = svgIcon(`<path d="M2.8 3.4h10.4L9.1 8.2v4.4l-2.2 1.1V8.2z"/>`)
 	addPhotosIcon   = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M12.4 8.4v5.2"/><path d="M9.8 11h5.2"/>`)
 	minusPhotosIcon = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M9.8 11h5.2"/>`)
 	uploadIcon      = svgIcon(`<path d="M8 10.4V2.8"/><path d="M5.1 5.6L8 2.7l2.9 2.9"/><path d="M2.9 9.6v2.5a1.4 1.4 0 0 0 1.4 1.4h7.4a1.4 1.4 0 0 0 1.4-1.4V9.6"/>`)
@@ -760,6 +761,9 @@ func (a *app) cardHeader(c *ui.Context) {
 			a.iconButton(c, uploadIcon, locales.AppUploadPhotos(), func() { a.beginAlbumUpload(album) })
 		}
 		if !pickerOpen {
+			if a.main.section == sectionExplore && a.main.explore.open == exploreOpenMemories {
+				a.memoriesFilterControl(c)
+			}
 			a.searchControl(c)
 		}
 		if viewerOpen {
@@ -3689,6 +3693,7 @@ func (a *app) selectSection(s section) {
 	a.main.section = s
 	// Choosing a section shows its own page, not one it opened before.
 	a.main.explore.open = exploreHome
+	a.main.explore.filtersOpen = false
 	if s == sectionExplore {
 		a.loadExploreIfNeeded()
 		a.loadPeopleIfNeeded()
