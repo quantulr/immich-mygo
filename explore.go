@@ -535,8 +535,9 @@ func (a *app) exploreSectionHeader(c *ui.Context, title, key string, viewAll fun
 	})
 }
 
-// explorePerson shows one person of the preview: their face and name, in a
-// tile of the row.
+// explorePerson shows one person of the preview: their face, and their name
+// beneath it when they have one, in a tile of the row. The text keeps its
+// line without a name, so the faces of the row stay level.
 func (a *app) explorePerson(c *ui.Context, p *person) {
 	t := c.Theme()
 	ui.Column(c.Key("explore-person-" + p.ID)).Width(explorePersonW).Shrink(0).Gap(6).
@@ -544,7 +545,7 @@ func (a *app) explorePerson(c *ui.Context, p *person) {
 			ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
 				a.explorePersonFace(c, p, explorePersonFace)
 			})
-			ui.Text(c, personLabel(p)).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
+			ui.Text(c, p.Name).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
 				TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
 		})
 }
@@ -615,14 +616,15 @@ func (a *app) explorePeoplePage(c *ui.Context) {
 	}
 }
 
-// explorePersonCell shows one person of the people's page: their face and
-// name, in a cell of the grid.
+// explorePersonCell shows one person of the people's page: their face, and
+// their name beneath it when they have one, in a cell of the grid. The text
+// keeps its line without a name, so the faces of the grid stay level.
 func (a *app) explorePersonCell(c *ui.Context, p *person) {
 	t := c.Theme()
 	ui.Column(c.Key("explore-all-person-" + p.ID)).Fill().Gap(8).
 		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		a.explorePersonFace(c, p, explorePagePersonFace)
-		ui.Text(c, personLabel(p)).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
+		ui.Text(c, p.Name).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
 			TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
 	})
 }

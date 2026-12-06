@@ -1577,9 +1577,10 @@ func (a *app) searchPersonPicker(c *ui.Context) {
 }
 
 // searchPersonTile is one person of the picker's grid: their face, their
-// name beneath it, and a check over the people chosen. A click chooses
-// them alone, and closes the picker, or with multi-select adds them to the
-// choice, or takes them out.
+// name beneath it when they have one, and a check over the people chosen. A
+// click chooses them alone, and closes the picker, or with multi-select adds
+// them to the choice, or takes them out. The text keeps its line without a
+// name, so the tiles of a row stay even.
 func (a *app) searchPersonTile(c *ui.Context, p *person, pill, hover, press ui.Color) {
 	s := &a.main.search
 	t := c.Theme()
@@ -1606,7 +1607,7 @@ func (a *app) searchPersonTile(c *ui.Context, p *person, pill, hover, press ui.C
 					ui.Icon(c, personIcon).Size(20, 20).TextColor(t.TextMuted)
 				})
 			}
-			ui.Text(c, personLabel(p)).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
+			ui.Text(c, p.Name).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
 				TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
 		})
 		if chosen {
@@ -1664,8 +1665,8 @@ func (a *app) searchPersonSummary(c *ui.Context) {
 		p := a.personOf(s.personIDs[0])
 		a.personFace(c, p, 20)
 		name := locales.CountPersons(1)
-		if p != nil {
-			name = personLabel(p)
+		if p != nil && p.Name != "" {
+			name = p.Name
 		}
 		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
 			FontSize(13.5).TextColor(t.Text)
