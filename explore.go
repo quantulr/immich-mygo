@@ -3,24 +3,44 @@ package main
 import (
 	"context"
 	"errors"
-	"sort"
-	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"immich-mygo/immichapi"
 	"immich-mygo/locales"
 )
 
-// memory is one On This Day memory: the year it remembers, how many assets
-// it holds, and the first of them as its cover.
+// memory is one memory: the day it marks, the year it remembers, how many
+// assets it holds, the first of them as its cover, and whether the account
+// saved it.
 type memory struct {
-	ID    string
-	Year  int
-	Count int
-	Cover *photo
+	ID     string
+	Year   int
+	Count  int
+	Cover  *photo
+	Saved  bool
+	At     time.Time
+	Type   immichapi.MemoryType
+	Person string
+}
+
+// memoryLaneTitle names a memory as the Immich web client does: how many
+// years ago a memory of the day is, the date of a memory of another day, or
+// whose birthday it is.
+func memoryLaneTitle(m *memory, now time.Time) string {
+	switch m.Type {
+	case immichapi.OnThisDay:
+		if m.At.Day() == now.Day() && m.At.Month() == now.Month() {
+			return locales.YearsAgo(max(now.Year()-m.Year, 0))
+		}
+		return formatDate(m.At, "yMMMd")
+	case immichapi.Birthday:
+		if m.Person != "" {
+			return locales.BirthdayMemoryTitle(m.Person)
+		}
+	}
+	return locales.CommonUnknown()
 }
 
 // exploreOpen is which page of the Explore section shows: the section's
@@ -45,14 +65,19 @@ type exploreState struct {
 	// stale tells that the account's assets changed since the memories
 	// loaded, which showing them loads again.
 	stale bool
+	// total is how many memories the account holds, as the server counts
+	// them, which the memories' page names above its grid.
+	total int
 	// day is the local date the memories loaded for, "2006-01-02", so that
 	// the page loads again for a new day.
 	day string
 	// open is the page showing: the section's own, or the people's or the
 	// memories' page.
 	open exploreOpen
-	// peopleGrid scrolls the people's page, keeping its place as it shows.
-	peopleGrid ui.GridState
+	// peopleGrid and memoriesGrid scroll the pages of their own, keeping
+	// their place as they show.
+	peopleGrid   ui.GridState
+	memoriesGrid ui.GridState
 }
 
 // The Explore page's spacing and sizes, in DIPs. explorePeoplePreview bounds
@@ -64,10 +89,14 @@ const (
 	exploreSectionGap = 26
 	exploreHeaderGap  = 10
 
-	memoryCardW      = 184
+	memoryCardW      = 240
 	memoryCoverRatio = 4.0 / 3.0
 	memoryCardGap    = 12
 	memoryNoteMinH   = 160
+	// memoryTitleFade is how far up the shade at a card's foot reaches, and
+	// memoryTitleInset how far its title sits from its edges.
+	memoryTitleFade  = 76
+	memoryTitleInset = 14
 
 	explorePersonW       = 88
 	explorePersonFace    = 64
@@ -79,70 +108,82 @@ const (
 	explorePagePersonH    = 116
 	explorePagePersonFace = 72
 
-	memoryPageSize = 100
-	memoryMaxPages = 10
+	explorePageMemoryW = 260
+	explorePageMemoryH = 196
+
+	// memoryFetchSize is how many memories the page asks for at once, as
+	// the Immich web client does: the newest of them, over all dates.
+	memoryFetchSize = 250
 )
 
-// fetchOnThisDayMemories reads the On This Day memories of day off the
-// server: one for each year that has photos of the day.
-func fetchOnThisDayMemories(base, token string, day time.Time) ([]*memory, error) {
+// fetchMemories reads the account's memories and how many there are, as the
+// Immich web client reads them: the newest memoryFetchSize, in order, over
+// all dates and types, and the count of them all. Only On This Day lanes of
+// today would be a handful, one a year.
+func fetchMemories(base, token string) ([]*memory, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
 	client, err := immichClient(base, token)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	forDate := openapi_types.Date{Time: day}
-	typ := immichapi.OnThisDay
 	order := immichapi.MemorySearchOrderDesc
-	size, page := memoryPageSize, 1
-	var memories []*memory
-	for {
-		params := &immichapi.SearchMemoriesParams{
-			For: &forDate, Type: &typ, Order: &order, Page: &page, Size: &size,
-		}
-		resp, err := client.SearchMemoriesWithResponse(ctx, params)
-		if err != nil {
-			return nil, requestError(err)
-		}
-		if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoMemories()); err != nil {
-			return nil, err
-		}
-		if resp.JSON200 == nil {
-			return nil, errors.New(locales.ErrServerNoMemories())
-		}
-		batch := *resp.JSON200
-		for i := range batch {
-			d := &batch[i]
-			if len(d.Assets) == 0 {
-				// The assets of a memory can be gone, as the trash or the
-				// account's access took them: it shows nothing without one.
-				continue
-			}
-			year := d.Data.Year
-			if year == 0 {
-				year = d.MemoryAt.Year()
-			}
-			memories = append(memories, &memory{
-				ID:    d.Id.String(),
-				Year:  year,
-				Count: len(d.Assets),
-				Cover: &photo{ID: d.Assets[0].Id.String()},
-			})
-		}
-		if len(batch) < size || page >= memoryMaxPages {
-			break
-		}
-		page++
-	}
-	sort.SliceStable(memories, func(i, j int) bool {
-		return memories[i].Year > memories[j].Year
+	// The web client leaves upcoming memories out by default; the page
+	// follows it, so that both show the memories that have shown.
+	isUpcoming := false
+	size, page := memoryFetchSize, 1
+	resp, err := client.SearchMemoriesWithResponse(ctx, &immichapi.SearchMemoriesParams{
+		IsUpcoming: &isUpcoming, Order: &order, Page: &page, Size: &size,
 	})
-	return memories, nil
+	if err != nil {
+		return nil, 0, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrNoMemories()); err != nil {
+		return nil, 0, err
+	}
+	if resp.JSON200 == nil {
+		return nil, 0, errors.New(locales.ErrServerNoMemories())
+	}
+	var memories []*memory
+	for i := range *resp.JSON200 {
+		d := &(*resp.JSON200)[i]
+		if len(d.Assets) == 0 {
+			// The assets of a memory can be gone, as the trash or the
+			// account's access took them: it shows nothing without one.
+			continue
+		}
+		year := d.Data.Year
+		if year == 0 {
+			year = d.MemoryAt.Year()
+		}
+		m := &memory{
+			ID:    d.Id.String(),
+			Year:  year,
+			Count: len(d.Assets),
+			Cover: &photo{ID: d.Assets[0].Id.String()},
+			Saved: d.IsSaved,
+			At:    d.MemoryAt,
+			Type:  d.Type,
+		}
+		if d.Data.PersonName != nil {
+			m.Person = *d.Data.PersonName
+		}
+		memories = append(memories, m)
+	}
+	// The count above the grid comes from the server's statistics, which
+	// cover memories beyond the fetched page; when they do not come, the
+	// page counts what it holds.
+	total := len(memories)
+	if stats, err := client.MemoriesStatisticsWithResponse(ctx,
+		&immichapi.MemoriesStatisticsParams{IsUpcoming: &isUpcoming, Order: &order}); err == nil &&
+		stats.JSON200 != nil && stats.JSON200.Total > total {
+		total = stats.JSON200.Total
+	}
+	return memories, total, nil
 }
 
-// loadExplore loads the memories of the day off the UI thread, publishing
+// loadExplore loads the account's memories off the UI thread, publishing
 // them through app.update. The covers already loaded stay with the memories
 // that hold them.
 func (a *app) loadExplore() {
@@ -150,11 +191,10 @@ func (a *app) loadExplore() {
 	if ex.loading || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
-	now := time.Now()
 	ex.loading, ex.stale, ex.err = true, false, nil
 	ex.attempt++
 	attempt := ex.attempt
-	day := now.Format("2006-01-02")
+	day := time.Now().Format("2006-01-02")
 	base, token := a.login.serverURL, a.login.user.Token
 	old := make(map[string]*photo, len(ex.memories))
 	for _, m := range ex.memories {
@@ -163,7 +203,7 @@ func (a *app) loadExplore() {
 		}
 	}
 	go func() {
-		memories, err := fetchOnThisDayMemories(base, token, now)
+		memories, total, err := fetchMemories(base, token)
 		a.update(func() {
 			if attempt != ex.attempt {
 				return
@@ -179,6 +219,7 @@ func (a *app) loadExplore() {
 				}
 			}
 			ex.memories = memories
+			ex.total = total
 			ex.loaded = true
 			ex.day = day
 			if ex.stale {
@@ -226,8 +267,8 @@ func (a *app) explorePage(c *ui.Context) {
 	}
 }
 
-// exploreHome shows the section's own page: one row of the day's memories
-// and one of the people the account knows, each with the way to its page
+// exploreHome shows the section's own page: one row of the account's
+// memories and one of the people it knows, each with the way to its page
 // for the rest. The cards and faces themselves open nothing yet.
 func (a *app) exploreHome(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
@@ -242,8 +283,8 @@ func (a *app) exploreHome(c *ui.Context) {
 	})
 }
 
-// exploreMemories is the page's On This Day section: a row of the day's
-// memories, a card a year, with the way to all of them beside its name.
+// exploreMemories is the page's memories section: a row of them, a card a
+// lane, with the way to all of them beside its name.
 func (a *app) exploreMemories(c *ui.Context) {
 	ex := &a.main.explore
 	ui.Column(c).FillWidth().Gap(exploreHeaderGap).Children(func() {
@@ -275,37 +316,67 @@ func (a *app) exploreMemories(c *ui.Context) {
 	})
 }
 
-// memoryCard shows one year's memory: its cover, the year, and how many
-// photos it holds.
+// memoryCard shows one memory in the page's row: its cover filling a card,
+// with its title over a shade at the card's foot.
 func (a *app) memoryCard(c *ui.Context, m *memory) {
+	cover := ui.Box(c.Key("explore-memory-" + m.ID)).Width(memoryCardW).Shrink(0).
+		AspectRatio(memoryCoverRatio).Radius(12).Clip().
+		Background(c.Theme().SurfaceHover)
+	a.memoryCover(c, cover, m)
+}
+
+// memoryTile shows one memory in the memories' page: its cover filling a
+// cell of the page's grid.
+func (a *app) memoryTile(c *ui.Context, m *memory) {
+	cover := ui.Box(c.Key("explore-all-memory-" + m.ID)).Fill().Radius(12).Clip().
+		Background(c.Theme().SurfaceHover)
+	a.memoryCover(c, cover, m)
+}
+
+// memoryCover fills a memory's card with its thumbnail, the heart of a
+// saved memory at its top, and its title over a shade at its foot, as the
+// Immich web client shows memories.
+func (a *app) memoryCover(c *ui.Context, cover ui.Element, m *memory) {
 	t := c.Theme()
 	ex := &a.main.explore
-	ui.Column(c.Key("explore-memory-" + m.ID)).Width(memoryCardW).Shrink(0).Gap(6).
-		Children(func() {
-			cover := ui.Box(c).FillWidth().AspectRatio(memoryCoverRatio).Radius(12).Clip().
-				Background(t.SurfaceHover)
-			if m.Cover != nil {
-				switch {
-				case m.Cover.Bm != nil:
-					a.thumbs.touch(m.Cover)
-				case cover.InView() && !m.Cover.loading && !m.Cover.failed:
-					a.loadThumbnail(m.Cover, &ex.attempt)
-				}
-			}
-			if m.Cover != nil && m.Cover.Bm != nil {
-				cover.Children(func() { ui.Image(c, m.Cover.Bm).Fill().Fit(ui.Cover) })
-			} else {
-				cover.Center().Children(func() {
-					ui.Icon(c, photosIcon).Size(20, 20).TextColor(t.TextMuted)
-				})
-			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, locales.YearTitle(strconv.Itoa(m.Year))).Grow(1).MinWidth(0).
-					SingleLine().Ellipsis("…").FontSize(13).FontWeight(600).TextColor(t.Text)
-				ui.Text(c, locales.CountItems(m.Count)).SingleLine().
-					FontSize(11.5).TextColor(t.TextMuted)
+	if m.Cover != nil {
+		switch {
+		case m.Cover.Bm != nil:
+			a.thumbs.touch(m.Cover)
+		case cover.InView() && !m.Cover.loading && !m.Cover.failed:
+			a.loadThumbnail(m.Cover, &ex.attempt)
+		}
+	}
+	if m.Cover != nil && m.Cover.Bm != nil {
+		cover.Children(func() { ui.Image(c, m.Cover.Bm).Fill().Fit(ui.Cover) })
+	} else {
+		cover.Center().Children(func() {
+			ui.Icon(c, photosIcon).Size(24, 24).TextColor(t.TextMuted)
+		})
+	}
+	if m.Saved {
+		cover.Children(func() {
+			ui.Box(c).Absolute().Left(memoryTitleInset).Top(memoryTitleInset).
+				IgnoreInput(true).Children(func() {
+				ui.Icon(c, favoritesOnIcon).Size(18, 18).
+					TextColor(ui.RGBA(255, 255, 255, 0.95))
 			})
 		})
+	}
+	cover.Children(func() {
+		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(memoryTitleFade).
+			IgnoreInput(true).
+			Gradient(ui.RGBA(0, 0, 0, 0.55), ui.RGBA(0, 0, 0, 0), 0)
+	})
+	title := memoryLaneTitle(m, time.Now())
+	cover.Children(func() {
+		ui.Box(c).Absolute().Left(memoryTitleInset).Right(memoryTitleInset).
+			Bottom(memoryTitleInset - 4).IgnoreInput(true).Children(func() {
+			ui.Text(c, title).MinWidth(0).SingleLine().
+				Ellipsis("…").FontSize(15).FontWeight(500).
+				TextColor(ui.RGBA(255, 255, 255, 0.96))
+		})
+	})
 }
 
 // explorePeople is the page's people section: one row of the faces the
@@ -412,8 +483,8 @@ func (a *app) openExplorePeople() {
 	a.loadPeopleIfNeeded()
 }
 
-// openExploreMemories shows the memories' page, asking for the day's
-// memories unless they loaded already.
+// openExploreMemories shows the memories' page, asking for the memories
+// unless they loaded already.
 func (a *app) openExploreMemories() {
 	a.main.explore.open = exploreOpenMemories
 	a.loadExploreIfNeeded()
@@ -463,7 +534,8 @@ func (a *app) explorePersonCell(c *ui.Context, p *person) {
 	})
 }
 
-// exploreMemoriesPage shows every memory of the day, a card a year.
+// exploreMemoriesPage shows every memory the account holds, a tile each, in
+// a grid across the page.
 func (a *app) exploreMemoriesPage(c *ui.Context) {
 	ex := &a.main.explore
 	switch {
@@ -479,16 +551,12 @@ func (a *app) exploreMemoriesPage(c *ui.Context) {
 		a.emptyState(c, photosIcon, locales.ExploreMemoriesEmpty(), "",
 			locales.CommonRefresh(), a.retryExploreMemories)
 	default:
-		ui.Column(c).Fill().Children(func() {
-			ui.Scroll(c.Key("explore-memories-page")).Grow(1).MinHeight(0).Children(func() {
-				ui.Row(c).FillWidth().Wrap().Gap(memoryCardGap).GapY(memoryCardGap).
-					Padding(explorePad, explorePad, explorePad+12, explorePad).
-					AlignItems(ui.Start).Children(func() {
-					for _, m := range ex.memories {
-						a.memoryCard(c, m)
-					}
-				})
-			})
+		ui.Column(c).Fill().
+			Padding(explorePad, explorePad, explorePad+12, explorePad).Children(func() {
+			ui.GridView(c, &a.main.explore.memoriesGrid, len(ex.memories),
+				explorePageMemoryW, explorePageMemoryH, func(i int) {
+					a.memoryTile(c, ex.memories[i])
+				}).Grow(1).MinHeight(0)
 		})
 	}
 }
