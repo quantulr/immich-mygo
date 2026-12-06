@@ -577,6 +577,7 @@ func (a *app) applyServerChanges(change serverChanges) {
 		a.main.photos.stale = true
 		a.main.favorites.stale = true
 		a.main.albumFeed.stale = true
+		a.main.explore.stale = true
 	}
 	if change.album != "" && a.main.albumFeed.source.album == change.album {
 		a.main.albumFeed.stale = true
@@ -609,9 +610,17 @@ func (a *app) applyServerChanges(change serverChanges) {
 			a.loadAlbums(f)
 		}
 	}
-	if change.assets && (a.main.section != sectionAlbums || a.main.albumOpen != nil) {
-		// The timeline shown loads now.
-		a.reloadFeed(a.main.current())
+	if change.assets {
+		switch {
+		case a.main.section == sectionExplore:
+			// The page's memories may hold the assets that changed.
+			if a.main.explore.loaded && !a.main.explore.loading {
+				a.loadExplore()
+			}
+		case a.main.section != sectionAlbums || a.main.albumOpen != nil:
+			// The timeline shown loads now.
+			a.reloadFeed(a.main.current())
+		}
 	}
 }
 
@@ -627,6 +636,12 @@ func (a *app) reloadFeed(f *feed) {
 // reloadShown loads what the section shows again when the server told of
 // changes while a page of its own covered it.
 func (a *app) reloadShown() {
+	if a.main.section == sectionExplore {
+		if ex := &a.main.explore; ex.loaded && !ex.loading && ex.stale {
+			a.loadExplore()
+		}
+		return
+	}
 	f := a.main.current()
 	if !f.loaded || f.loading || !f.stale {
 		return
