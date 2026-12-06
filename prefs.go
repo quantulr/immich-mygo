@@ -17,6 +17,10 @@ const prefsFileName = "prefs.json"
 type preferences struct {
 	// DetailsOpen shows the image page's details as it opens.
 	DetailsOpen bool `json:"detailsOpen,omitempty"`
+	// ShowUpcomingMemories shows the memories the server has not shown yet,
+	// as the Immich web client's own filter does; the memories' page groups
+	// them apart while it is on.
+	ShowUpcomingMemories bool `json:"showUpcomingMemories,omitempty"`
 	// Theme is the appearance chosen in the settings, empty to follow the
 	// system's.
 	Theme string `json:"theme,omitempty"`

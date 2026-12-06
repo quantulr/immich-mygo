@@ -2300,6 +2300,36 @@ func (msgs Messages) MediaThumbnail() string {
 	return Catalog.Format(msgs.locale, "mediaThumbnail", nil)
 }
 
+// MemoriesCurrent says "当前的"
+// in the language the app shows.
+func MemoriesCurrent() string { return In(i18n.Locale()).MemoriesCurrent() }
+
+// MemoriesCurrent says "当前的"
+// in the language of msgs.
+func (msgs Messages) MemoriesCurrent() string {
+	return Catalog.Format(msgs.locale, "memoriesCurrent", nil)
+}
+
+// MemoriesShowUpcoming says "显示即将生成的回忆"
+// in the language the app shows.
+func MemoriesShowUpcoming() string { return In(i18n.Locale()).MemoriesShowUpcoming() }
+
+// MemoriesShowUpcoming says "显示即将生成的回忆"
+// in the language of msgs.
+func (msgs Messages) MemoriesShowUpcoming() string {
+	return Catalog.Format(msgs.locale, "memoriesShowUpcoming", nil)
+}
+
+// MemoriesUpcoming says "即将到来的"
+// in the language the app shows.
+func MemoriesUpcoming() string { return In(i18n.Locale()).MemoriesUpcoming() }
+
+// MemoriesUpcoming says "即将到来的"
+// in the language of msgs.
+func (msgs Messages) MemoriesUpcoming() string {
+	return Catalog.Format(msgs.locale, "memoriesUpcoming", nil)
+}
+
 // MoveToTrashDetail says "这些照片会进入 Immich 的回收站，可以稍后在那里恢复。"
 // in the language the app shows.
 func MoveToTrashDetail() string { return In(i18n.Locale()).MoveToTrashDetail() }
