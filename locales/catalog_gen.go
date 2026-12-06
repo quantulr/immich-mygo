@@ -828,6 +828,16 @@ func (msgs Messages) CountItems(count int) string {
 	return Catalog.Format(msgs.locale, "countItems", map[string]any{"count": count})
 }
 
+// CountPersons says "{count, plural, other {# 位人物}}"
+// in the language the app shows.
+func CountPersons(count int) string { return In(i18n.Locale()).CountPersons(count) }
+
+// CountPersons says "{count, plural, other {# 位人物}}"
+// in the language of msgs.
+func (msgs Messages) CountPersons(count int) string {
+	return Catalog.Format(msgs.locale, "countPersons", map[string]any{"count": count})
+}
+
 // CountSelected says "{count, plural, other {已选 # 项}}"
 // in the language the app shows.
 func CountSelected(count int) string { return In(i18n.Locale()).CountSelected(count) }
@@ -1408,6 +1418,16 @@ func (msgs Messages) ErrNoOriginal() string {
 	return Catalog.Format(msgs.locale, "errNoOriginal", nil)
 }
 
+// ErrNoPeople says "没有找到人物，请刷新"
+// in the language the app shows.
+func ErrNoPeople() string { return In(i18n.Locale()).ErrNoPeople() }
+
+// ErrNoPeople says "没有找到人物，请刷新"
+// in the language of msgs.
+func (msgs Messages) ErrNoPeople() string {
+	return Catalog.Format(msgs.locale, "errNoPeople", nil)
+}
+
 // ErrNoPhotos says "没有可用的照片"
 // in the language the app shows.
 func ErrNoPhotos() string { return In(i18n.Locale()).ErrNoPhotos() }
@@ -1576,6 +1596,16 @@ func ErrServerNoAlbums() string { return In(i18n.Locale()).ErrServerNoAlbums() }
 // in the language of msgs.
 func (msgs Messages) ErrServerNoAlbums() string {
 	return Catalog.Format(msgs.locale, "errServerNoAlbums", nil)
+}
+
+// ErrServerNoPeople says "服务器没有返回人物"
+// in the language the app shows.
+func ErrServerNoPeople() string { return In(i18n.Locale()).ErrServerNoPeople() }
+
+// ErrServerNoPeople says "服务器没有返回人物"
+// in the language of msgs.
+func (msgs Messages) ErrServerNoPeople() string {
+	return Catalog.Format(msgs.locale, "errServerNoPeople", nil)
 }
 
 // ErrServerStatus says "服务器返回了 {status}"
@@ -1868,6 +1898,26 @@ func LoadingImageEllipsis() string { return In(i18n.Locale()).LoadingImageEllips
 // in the language of msgs.
 func (msgs Messages) LoadingImageEllipsis() string {
 	return Catalog.Format(msgs.locale, "loadingImageEllipsis", nil)
+}
+
+// LoadingPeople says "正在加载人物"
+// in the language the app shows.
+func LoadingPeople() string { return In(i18n.Locale()).LoadingPeople() }
+
+// LoadingPeople says "正在加载人物"
+// in the language of msgs.
+func (msgs Messages) LoadingPeople() string {
+	return Catalog.Format(msgs.locale, "loadingPeople", nil)
+}
+
+// LoadingPeopleEllipsis says "正在加载人物…"
+// in the language the app shows.
+func LoadingPeopleEllipsis() string { return In(i18n.Locale()).LoadingPeopleEllipsis() }
+
+// LoadingPeopleEllipsis says "正在加载人物…"
+// in the language of msgs.
+func (msgs Messages) LoadingPeopleEllipsis() string {
+	return Catalog.Format(msgs.locale, "loadingPeopleEllipsis", nil)
 }
 
 // LoadingVideo says "正在加载视频"
@@ -2512,6 +2562,96 @@ func SearchNotFavorited() string { return In(i18n.Locale()).SearchNotFavorited()
 // in the language of msgs.
 func (msgs Messages) SearchNotFavorited() string {
 	return Catalog.Format(msgs.locale, "searchNotFavorited", nil)
+}
+
+// SearchPerson says "人物"
+// in the language the app shows.
+func SearchPerson() string { return In(i18n.Locale()).SearchPerson() }
+
+// SearchPerson says "人物"
+// in the language of msgs.
+func (msgs Messages) SearchPerson() string {
+	return Catalog.Format(msgs.locale, "searchPerson", nil)
+}
+
+// SearchChoosePersonTitle says "选择人物"
+// in the language the app shows.
+func SearchChoosePersonTitle() string { return In(i18n.Locale()).SearchChoosePersonTitle() }
+
+// SearchChoosePersonTitle says "选择人物"
+// in the language of msgs.
+func (msgs Messages) SearchChoosePersonTitle() string {
+	return Catalog.Format(msgs.locale, "searchChoosePersonTitle", nil)
+}
+
+// SearchClearPerson says "清除人物选择"
+// in the language the app shows.
+func SearchClearPerson() string { return In(i18n.Locale()).SearchClearPerson() }
+
+// SearchClearPerson says "清除人物选择"
+// in the language of msgs.
+func (msgs Messages) SearchClearPerson() string {
+	return Catalog.Format(msgs.locale, "searchClearPerson", nil)
+}
+
+// SearchFilterByPersons says "按人物筛选"
+// in the language the app shows.
+func SearchFilterByPersons() string { return In(i18n.Locale()).SearchFilterByPersons() }
+
+// SearchFilterByPersons says "按人物筛选"
+// in the language of msgs.
+func (msgs Messages) SearchFilterByPersons() string {
+	return Catalog.Format(msgs.locale, "searchFilterByPersons", nil)
+}
+
+// SearchFilterPersons says "筛选人物"
+// in the language the app shows.
+func SearchFilterPersons() string { return In(i18n.Locale()).SearchFilterPersons() }
+
+// SearchFilterPersons says "筛选人物"
+// in the language of msgs.
+func (msgs Messages) SearchFilterPersons() string {
+	return Catalog.Format(msgs.locale, "searchFilterPersons", nil)
+}
+
+// SearchMultiSelectPersons says "多选人物"
+// in the language the app shows.
+func SearchMultiSelectPersons() string { return In(i18n.Locale()).SearchMultiSelectPersons() }
+
+// SearchMultiSelectPersons says "多选人物"
+// in the language of msgs.
+func (msgs Messages) SearchMultiSelectPersons() string {
+	return Catalog.Format(msgs.locale, "searchMultiSelectPersons", nil)
+}
+
+// SearchNoMatchingPersons says "没有匹配的人物"
+// in the language the app shows.
+func SearchNoMatchingPersons() string { return In(i18n.Locale()).SearchNoMatchingPersons() }
+
+// SearchNoMatchingPersons says "没有匹配的人物"
+// in the language of msgs.
+func (msgs Messages) SearchNoMatchingPersons() string {
+	return Catalog.Format(msgs.locale, "searchNoMatchingPersons", nil)
+}
+
+// SearchPersonsFailed says "无法加载人物"
+// in the language the app shows.
+func SearchPersonsFailed() string { return In(i18n.Locale()).SearchPersonsFailed() }
+
+// SearchPersonsFailed says "无法加载人物"
+// in the language of msgs.
+func (msgs Messages) SearchPersonsFailed() string {
+	return Catalog.Format(msgs.locale, "searchPersonsFailed", nil)
+}
+
+// SearchUnnamedPerson says "未命名人物"
+// in the language the app shows.
+func SearchUnnamedPerson() string { return In(i18n.Locale()).SearchUnnamedPerson() }
+
+// SearchUnnamedPerson says "未命名人物"
+// in the language of msgs.
+func (msgs Messages) SearchUnnamedPerson() string {
+	return Catalog.Format(msgs.locale, "searchUnnamedPerson", nil)
 }
 
 // SearchOCR says "OCR"
