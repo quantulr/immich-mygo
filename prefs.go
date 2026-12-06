@@ -17,6 +17,9 @@ const prefsFileName = "prefs.json"
 type preferences struct {
 	// DetailsOpen shows the image page's details as it opens.
 	DetailsOpen bool `json:"detailsOpen,omitempty"`
+	// Theme is the appearance chosen in the settings, empty to follow the
+	// system's.
+	Theme string `json:"theme,omitempty"`
 }
 
 // prefsStore keeps the interface's choices in the user data directory.

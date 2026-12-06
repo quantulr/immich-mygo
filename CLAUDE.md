@@ -19,6 +19,7 @@
 - `video.go`：视频与 Live Photo 播放。
 - `login.go`、`session.go`：服务器连接、登录、会话恢复及凭据存储，以及登录步骤之间的过渡。
 - `prefs.go`：界面偏好持久化，例如详情面板的默认状态。
+- `settings.go`：设置窗口，以及明暗主题（跟随系统/浅色/深色）的选择与应用。
 - `thumbs.go`：受内存预算约束的缩略图缓存及并发加载限制。
 - `openapi/immich-openapi-specs.json`：Immich OpenAPI 规范快照。
 - `immichapi/immich.gen.go`：由 OpenAPI 规范生成的 API 客户端；不要手工编辑。

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
@@ -409,6 +410,8 @@ var (
 	signOutIcon     = svgIcon(`<path d="M6.6 3H4.7A1.7 1.7 0 0 0 3 4.7v6.6A1.7 1.7 0 0 0 4.7 13h1.9"/><path d="M10.2 5.4L12.8 8l-2.6 2.6"/><path d="M6.6 8h6.2"/>`)
 	errorIcon       = svgIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M8 5.2v3.4"/><path d="M8 10.9v.1"/>`)
 	sidebarIcon     = svgIcon(`<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>`)
+	settingsIcon    = svgIcon(`<path d="M2.6 5h3.1"/><path d="M9.1 5h4.3"/><path d="M2.6 11h6.3"/><path d="M12.5 11h.9"/><circle cx="7.7" cy="5" r="1.5"/><circle cx="10.9" cy="11" r="1.5"/>`)
+	appearanceIcon  = svgIcon(`<circle cx="8" cy="8" r="3.1"/><path d="M8 1.8v1.4"/><path d="M8 12.8v1.4"/><path d="M1.8 8h1.4"/><path d="M12.8 8h1.4"/><path d="M3.6 3.6l1 1"/><path d="M11.4 11.4l1 1"/><path d="M12.4 3.6l-1 1"/><path d="M4.6 11.4l-1 1"/>`)
 	backIcon        = svgIcon(`<path d="M9.8 3.5L5.3 8l4.5 4.5"/><path d="M5.5 8h7"/>`)
 	forwardIcon     = svgIcon(`<path d="M6.2 3.5L10.7 8l-4.5 4.5"/><path d="M10.5 8h-7"/>`)
 	chevronDownIcon = svgIcon(`<path d="M4.2 6.3L8 10l3.8-3.7"/>`)
@@ -606,6 +609,7 @@ func (a *app) sideUser(c *ui.Context) {
 				ui.Text(c, email).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 			}
 		})
+		a.iconButton(c, settingsIcon, "设置", a.openSettings)
 		b := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Label("退出登录").Tooltip("退出登录")
 		if b.Pressed() {
 			b.Background(t.SurfacePressed)
@@ -858,29 +862,29 @@ func (a *app) selectButton(c *ui.Context) {
 // windowControls are the window's minimize, maximize and close buttons,
 // which the hidden title bar leaves the view to draw (ownControls), as
 // kero draws its own: over the card's header in the main view, and at the
-// login window's top right.
-func (a *app) windowControls(c *ui.Context) {
+// login window's top right. The settings window draws them too.
+func (a *app) windowControls(c *ui.Context, win *mygo.Window) {
 	if !ownControls {
 		return
 	}
 	t := c.Theme()
 	top, right := float32(barMid-13), float32(18)
-	if a.login.stage != stageSignedIn {
+	if win == a.win && a.login.stage != stageSignedIn {
 		top, right = 10, 10
 	}
 	ui.Row(c).Absolute().Right(right).Top(top).Gap(2).AlignItems(ui.Center).DragWindow().Children(func() {
-		a.controlButtons(c, t)
+		a.controlButtons(c, t, win)
 	})
 }
 
 // controlButtons are the window controls' three buttons.
-func (a *app) controlButtons(c *ui.Context, t *ui.Theme) {
+func (a *app) controlButtons(c *ui.Context, t *ui.Theme, win *mygo.Window) {
 	minimize := a.controlButton(c, t, minimizeIcon, "最小化")
-	if minimize.Clicked() && a.win != nil {
-		a.win.Minimize()
+	if minimize.Clicked() && win != nil {
+		win.Minimize()
 	}
 
-	maximized := a.win != nil && a.win.IsMaximized()
+	maximized := win != nil && win.IsMaximized()
 	icon, label := maximizeIcon, "最大化"
 	if maximized {
 		icon, label = restoreIcon, "还原"
@@ -889,11 +893,11 @@ func (a *app) controlButtons(c *ui.Context, t *ui.Theme) {
 	// The system's maximize button for the pointer, which brings Windows
 	// 11's snap layouts as it rests there.
 	maximize.MaximizeButton()
-	if maximize.Clicked() && a.win != nil {
+	if maximize.Clicked() && win != nil {
 		if maximized {
-			a.win.Unmaximize()
+			win.Unmaximize()
 		} else {
-			a.win.Maximize()
+			win.Maximize()
 		}
 	}
 
@@ -904,8 +908,8 @@ func (a *app) controlButtons(c *ui.Context, t *ui.Theme) {
 		fg = ui.Hex("#ffffff")
 	}
 	close.Children(func() { ui.Icon(c, closeIcon).Size(15, 15).TextColor(fg) })
-	if close.Clicked() && a.win != nil {
-		a.win.Close()
+	if close.Clicked() && win != nil {
+		win.Close()
 	}
 }
 

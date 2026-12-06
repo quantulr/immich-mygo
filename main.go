@@ -52,12 +52,15 @@ type app struct {
 	uploadSeq int
 	// preferences are the interface's choices that outlast a run.
 	preferences preferences
+	// settings is the settings window while it is open.
+	settings *mygo.Window
 	// notice is what the view tells as a toast on its next build, as the
 	// outcome of work that finished after the user asked for it.
 	notice string
 }
 
 func (a *app) view(c *ui.Context) {
+	a.applyTheme(c)
 	if a.notice != "" {
 		c.Toast(a.notice)
 		a.notice = ""
@@ -67,7 +70,7 @@ func (a *app) view(c *ui.Context) {
 	} else {
 		a.login.view(c, a)
 	}
-	a.windowControls(c)
+	a.windowControls(c, a.win)
 }
 
 // update applies a change of the state on the main thread, then redraws
