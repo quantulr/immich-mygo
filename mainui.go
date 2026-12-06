@@ -84,6 +84,7 @@ const (
 	sectionPhotos section = iota
 	sectionFavorites
 	sectionAlbums
+	sectionExplore
 )
 
 func (s section) title() string {
@@ -92,6 +93,8 @@ func (s section) title() string {
 		return locales.CommonFavorites()
 	case sectionAlbums:
 		return locales.CommonAlbums()
+	case sectionExplore:
+		return locales.CommonExplore()
 	default:
 		return locales.CommonPhotos()
 	}
@@ -346,6 +349,9 @@ type mainState struct {
 	photos    feed
 	favorites feed
 	albums    feed
+	// explore is the Explore page: the day's memories and the people,
+	// loaded when it first shows.
+	explore exploreState
 	// albumOpen is the album shown from the grid, and albumFeed the days
 	// it loads into. albumBack is what an album opened from the image
 	// page's details returns to instead of the grid. albumQuery narrows
@@ -432,6 +438,7 @@ var (
 	// favoritesOnIcon is the heart filled, for the asset that is one.
 	favoritesOnIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M8 13.1S2.6 9.8 2.6 6.2A3 3 0 0 1 8 4.3a3 3 0 0 1 5.4 1.9c0 3.6-5.4 6.9-5.4 6.9z"/></svg>`))
 	albumsIcon      = svgIcon(`<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M2.5 10l3-2.4 2.4 1.9 2-1.4 3.6 2.4"/>`)
+	exploreIcon     = svgIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M6.1 9.9l1.2-3.5 3.5-1.2-1.2 3.5z"/>`)
 	addPhotosIcon   = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M12.4 8.4v5.2"/><path d="M9.8 11h5.2"/>`)
 	minusPhotosIcon = svgIcon(`<rect x="1.8" y="2.8" width="8.6" height="8.6" rx="1.6"/><path d="M1.8 9l2.5-2.1 2.1 1.7 1.6-1.2 2.4 1.8"/><path d="M9.8 11h5.2"/>`)
 	uploadIcon      = svgIcon(`<path d="M8 10.4V2.8"/><path d="M5.1 5.6L8 2.7l2.9 2.9"/><path d="M2.9 9.6v2.5a1.4 1.4 0 0 0 1.4 1.4h7.4a1.4 1.4 0 0 0 1.4-1.4V9.6"/>`)
@@ -575,6 +582,7 @@ func (a *app) mainSidebar(c *ui.Context) {
 		a.sideSection(c, sectionPhotos, photosIcon)
 		a.sideSection(c, sectionFavorites, favoritesIcon)
 		a.sideSection(c, sectionAlbums, albumsIcon)
+		a.sideSection(c, sectionExplore, exploreIcon)
 	})
 	ui.Spacer(c)
 	if a.login.storageErr != "" {
@@ -712,6 +720,20 @@ func (a *app) cardHeader(c *ui.Context) {
 			if n := a.main.results.total; n > 0 {
 				count = locales.CountItems(n)
 			}
+		case a.main.section == sectionExplore && a.main.explore.open != exploreHome:
+			a.iconButton(c, backIcon, locales.AppBackExplore(), a.closeExplorePage)
+			switch a.main.explore.open {
+			case exploreOpenPeople:
+				title = locales.CommonPeople()
+				if people := &a.main.people; people.loaded && len(people.people) > 0 {
+					count = locales.CountPersons(len(people.people))
+				}
+			case exploreOpenMemories:
+				title = locales.ExploreOnThisDay()
+				if ex := &a.main.explore; ex.loaded && len(ex.memories) > 0 {
+					count = locales.CountMemories(len(ex.memories))
+				}
+			}
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(600).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
@@ -763,6 +785,8 @@ func (a *app) refreshing() bool {
 		return a.main.photos.loading
 	case a.main.viewer != nil || a.main.results.open:
 		return false
+	case a.main.section == sectionExplore:
+		return a.main.explore.loading || (a.main.people.loading && !a.main.people.loaded)
 	default:
 		return a.main.current().loading
 	}
@@ -861,6 +885,10 @@ func (a *app) timelineShown() bool {
 		return false
 	}
 	if a.main.section == sectionAlbums && a.main.albumOpen == nil {
+		return false
+	}
+	if a.main.section == sectionExplore {
+		// Its page shows no timeline of its own to choose.
 		return false
 	}
 	f := a.main.current()
@@ -1806,6 +1834,10 @@ func (a *app) cardBody(c *ui.Context) {
 
 // sectionBody shows the section the sidebar names.
 func (a *app) sectionBody(c *ui.Context) {
+	if a.main.section == sectionExplore {
+		a.explorePage(c)
+		return
+	}
 	f := a.main.current()
 	switch {
 	case f.err != nil:
@@ -3639,6 +3671,11 @@ func (a *app) selectSection(s section) {
 			a.main.albumBack = nil
 			a.closeAlbum()
 		}
+		if s == sectionExplore && a.main.explore.open != exploreHome {
+			// The section asked for again shows its own page, even over a
+			// page its sections opened.
+			a.closeExplorePage()
+		}
 		return
 	}
 	a.closeViewer()
@@ -3650,6 +3687,13 @@ func (a *app) selectSection(s section) {
 		a.main.albumOpen = nil
 	}
 	a.main.section = s
+	// Choosing a section shows its own page, not one it opened before.
+	a.main.explore.open = exploreHome
+	if s == sectionExplore {
+		a.loadExploreIfNeeded()
+		a.loadPeopleIfNeeded()
+		return
+	}
 	f := a.main.current()
 	if f.loading {
 		return
@@ -3668,6 +3712,11 @@ func (a *app) selectSection(s section) {
 // refreshSection loads the section shown again.
 func (a *app) refreshSection() {
 	a.endSelect()
+	if a.main.section == sectionExplore {
+		a.retryExploreMemories()
+		a.retryExplorePeople()
+		return
+	}
 	f := a.main.current()
 	if f.loading {
 		return

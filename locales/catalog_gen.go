@@ -328,6 +328,16 @@ func (msgs Messages) AppBackAlbum() string {
 	return Catalog.Format(msgs.locale, "appBackAlbum", nil)
 }
 
+// AppBackExplore says "返回探索"
+// in the language the app shows.
+func AppBackExplore() string { return In(i18n.Locale()).AppBackExplore() }
+
+// AppBackExplore says "返回探索"
+// in the language of msgs.
+func (msgs Messages) AppBackExplore() string {
+	return Catalog.Format(msgs.locale, "appBackExplore", nil)
+}
+
 // AppBackPhoto says "返回图片"
 // in the language the app shows.
 func AppBackPhoto() string { return In(i18n.Locale()).AppBackPhoto() }
@@ -588,6 +598,16 @@ func (msgs Messages) CommonDelete() string {
 	return Catalog.Format(msgs.locale, "commonDelete", nil)
 }
 
+// CommonExplore says "探索"
+// in the language the app shows.
+func CommonExplore() string { return In(i18n.Locale()).CommonExplore() }
+
+// CommonExplore says "探索"
+// in the language of msgs.
+func (msgs Messages) CommonExplore() string {
+	return Catalog.Format(msgs.locale, "commonExplore", nil)
+}
+
 // CommonFavorite says "收藏"
 // in the language the app shows.
 func CommonFavorite() string { return In(i18n.Locale()).CommonFavorite() }
@@ -686,6 +706,16 @@ func CommonNoResults() string { return In(i18n.Locale()).CommonNoResults() }
 // in the language of msgs.
 func (msgs Messages) CommonNoResults() string {
 	return Catalog.Format(msgs.locale, "commonNoResults", nil)
+}
+
+// CommonPeople says "人物"
+// in the language the app shows.
+func CommonPeople() string { return In(i18n.Locale()).CommonPeople() }
+
+// CommonPeople says "人物"
+// in the language of msgs.
+func (msgs Messages) CommonPeople() string {
+	return Catalog.Format(msgs.locale, "commonPeople", nil)
 }
 
 // CommonPhotos says "照片"
@@ -808,6 +838,16 @@ func (msgs Messages) CommonView() string {
 	return Catalog.Format(msgs.locale, "commonView", nil)
 }
 
+// CommonViewAll says "查看全部"
+// in the language the app shows.
+func CommonViewAll() string { return In(i18n.Locale()).CommonViewAll() }
+
+// CommonViewAll says "查看全部"
+// in the language of msgs.
+func (msgs Messages) CommonViewAll() string {
+	return Catalog.Format(msgs.locale, "commonViewAll", nil)
+}
+
 // CountAlbums says "{count, plural, other {# 个相册}}"
 // in the language the app shows.
 func CountAlbums(count int) string { return In(i18n.Locale()).CountAlbums(count) }
@@ -826,6 +866,16 @@ func CountItems(count int) string { return In(i18n.Locale()).CountItems(count) }
 // in the language of msgs.
 func (msgs Messages) CountItems(count int) string {
 	return Catalog.Format(msgs.locale, "countItems", map[string]any{"count": count})
+}
+
+// CountMemories says "{count, plural, other {# 个回忆}}"
+// in the language the app shows.
+func CountMemories(count int) string { return In(i18n.Locale()).CountMemories(count) }
+
+// CountMemories says "{count, plural, other {# 个回忆}}"
+// in the language of msgs.
+func (msgs Messages) CountMemories(count int) string {
+	return Catalog.Format(msgs.locale, "countMemories", map[string]any{"count": count})
 }
 
 // CountPersons says "{count, plural, other {# 位人物}}"
@@ -1408,6 +1458,16 @@ func (msgs Messages) ErrNoHost() string {
 	return Catalog.Format(msgs.locale, "errNoHost", nil)
 }
 
+// ErrNoMemories says "没有找到回忆，请刷新"
+// in the language the app shows.
+func ErrNoMemories() string { return In(i18n.Locale()).ErrNoMemories() }
+
+// ErrNoMemories says "没有找到回忆，请刷新"
+// in the language of msgs.
+func (msgs Messages) ErrNoMemories() string {
+	return Catalog.Format(msgs.locale, "errNoMemories", nil)
+}
+
 // ErrNoOriginal says "没有找到原图，可能已被删除，或当前账号无权访问"
 // in the language the app shows.
 func ErrNoOriginal() string { return In(i18n.Locale()).ErrNoOriginal() }
@@ -1598,6 +1658,16 @@ func (msgs Messages) ErrServerNoAlbums() string {
 	return Catalog.Format(msgs.locale, "errServerNoAlbums", nil)
 }
 
+// ErrServerNoMemories says "服务器没有返回回忆"
+// in the language the app shows.
+func ErrServerNoMemories() string { return In(i18n.Locale()).ErrServerNoMemories() }
+
+// ErrServerNoMemories says "服务器没有返回回忆"
+// in the language of msgs.
+func (msgs Messages) ErrServerNoMemories() string {
+	return Catalog.Format(msgs.locale, "errServerNoMemories", nil)
+}
+
 // ErrServerNoPeople says "服务器没有返回人物"
 // in the language the app shows.
 func ErrServerNoPeople() string { return In(i18n.Locale()).ErrServerNoPeople() }
@@ -1736,6 +1806,36 @@ func ExposureSeconds(value string) string { return In(i18n.Locale()).ExposureSec
 // in the language of msgs.
 func (msgs Messages) ExposureSeconds(value string) string {
 	return Catalog.Format(msgs.locale, "exposureSeconds", map[string]any{"value": value})
+}
+
+// ExploreMemoriesEmpty says "今天没有回忆"
+// in the language the app shows.
+func ExploreMemoriesEmpty() string { return In(i18n.Locale()).ExploreMemoriesEmpty() }
+
+// ExploreMemoriesEmpty says "今天没有回忆"
+// in the language of msgs.
+func (msgs Messages) ExploreMemoriesEmpty() string {
+	return Catalog.Format(msgs.locale, "exploreMemoriesEmpty", nil)
+}
+
+// ExploreOnThisDay says "那年今日"
+// in the language the app shows.
+func ExploreOnThisDay() string { return In(i18n.Locale()).ExploreOnThisDay() }
+
+// ExploreOnThisDay says "那年今日"
+// in the language of msgs.
+func (msgs Messages) ExploreOnThisDay() string {
+	return Catalog.Format(msgs.locale, "exploreOnThisDay", nil)
+}
+
+// ExplorePeopleEmpty says "还没有人物"
+// in the language the app shows.
+func ExplorePeopleEmpty() string { return In(i18n.Locale()).ExplorePeopleEmpty() }
+
+// ExplorePeopleEmpty says "还没有人物"
+// in the language of msgs.
+func (msgs Messages) ExplorePeopleEmpty() string {
+	return Catalog.Format(msgs.locale, "explorePeopleEmpty", nil)
 }
 
 // FavoriteFailed says "收藏失败：{err}"
