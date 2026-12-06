@@ -1441,8 +1441,9 @@ func (a *app) searchPersonSelect(c *ui.Context) {
 		b.Background(hover)
 	}
 	b.Children(func() {
-		ui.Text(c, a.searchPersonLabel()).SingleLine().FontSize(13.5).TextColor(t.Text)
-		ui.Spacer(c)
+		ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+			a.searchPersonSummary(c)
+		})
 		ui.Icon(c, chevronDownIcon).Size(12, 12).TextColor(t.Text.Alpha(0.6))
 	})
 	if b.Clicked() {
@@ -1613,30 +1614,64 @@ func (a *app) filteredPeople() []*person {
 	return shown
 }
 
-// searchPersonLabel is what the person row shows: the people chosen, or
-// how many there are.
-func (a *app) searchPersonLabel() string {
+// searchPersonSummary shows the people the search asks for as their faces:
+// one person's face and name, or the faces of the first few and, past
+// those, how many there are. It reads "all" while no person is chosen.
+func (a *app) searchPersonSummary(c *ui.Context) {
 	s := &a.main.search
-	switch len(s.personIDs) {
-	case 0:
-		return locales.CommonAll()
-	case 1:
-		if name := a.personNameOf(s.personIDs[0]); name != "" {
-			return name
-		}
-		return locales.CountPersons(1)
+	t := c.Theme()
+	if len(s.personIDs) == 0 {
+		ui.Text(c, locales.CommonAll()).SingleLine().FontSize(13.5).TextColor(t.Text)
+		return
 	}
-	return locales.CountPersons(len(s.personIDs))
+	if len(s.personIDs) == 1 {
+		p := a.personOf(s.personIDs[0])
+		a.personFace(c, p, 20)
+		name := locales.CountPersons(1)
+		if p != nil {
+			name = personLabel(p)
+		}
+		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
+			FontSize(13.5).TextColor(t.Text)
+		return
+	}
+	// The faces lead; the count follows when not all of them fit.
+	shown := min(len(s.personIDs), 4)
+	for i := 0; i < shown; i++ {
+		a.personFace(c, a.personOf(s.personIDs[i]), 20)
+	}
+	if shown < len(s.personIDs) {
+		ui.Text(c, locales.CountPersons(len(s.personIDs))).SingleLine().
+			FontSize(13.5).TextColor(t.Text)
+	}
 }
 
-// personNameOf returns what the picker calls the person, or "".
-func (a *app) personNameOf(id string) string {
-	for _, p := range a.main.people.people {
-		if p.ID == id {
-			return personLabel(p)
+// personFace draws a person's face in a round box, their silhouette while
+// the thumbnail loads or when there is none.
+func (a *app) personFace(c *ui.Context, p *person, size float32) {
+	t := c.Theme()
+	face := ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Clip().
+		Background(t.SurfaceHover)
+	if p != nil {
+		a.loadPersonThumb(p, &a.main.people.attempt)
+		if p.Bm != nil {
+			face.Children(func() { ui.Image(c, p.Bm).Fill().Fit(ui.Cover) })
+			return
 		}
 	}
-	return ""
+	face.Center().Children(func() {
+		ui.Icon(c, personIcon).Size(size*0.6, size*0.6).TextColor(t.TextMuted)
+	})
+}
+
+// personOf returns the person the people list holds, or nil.
+func (a *app) personOf(id string) *person {
+	for _, p := range a.main.people.people {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
 }
 
 // personLabel is what a person is called: their name, or that they have
