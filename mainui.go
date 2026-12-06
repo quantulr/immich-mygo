@@ -144,6 +144,10 @@ const (
 	// people grid takes.
 	searchPickerH       = 336
 	searchPeoplePickerH = 412
+	// searchPersonFace is how wide a face is in the people grid: the panel's
+	// content in three columns with two gaps, less a tile's padding. Half of
+	// it rounds the face to a circle.
+	searchPersonFace = 72
 )
 
 // searchPickAlbum is the album row's way into the picker: a choice that
@@ -1560,7 +1564,7 @@ func (a *app) searchPersonTile(c *ui.Context, p *person, pill, hover, press ui.C
 	}
 	tile.Children(func() {
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			face := ui.Box(c).FillWidth().AspectRatio(1).Radius(t.Space(1.5)).Clip().
+			face := ui.Box(c).FillWidth().AspectRatio(1).Radius(searchPersonFace / 2).Clip().
 				Background(t.SurfaceHover)
 			a.loadPersonThumb(p, &a.main.people.attempt)
 			if p.Bm != nil {
