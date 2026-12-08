@@ -885,10 +885,58 @@ func (a *app) toggleVideoPlayback() {
 // the controls at the bottom once it plays.
 func (a *app) viewerVideo(v *viewer, panel func() float32, stageSize ui.Reader[ui.Size]) {
 	p := a.video.player
+	// still is what stands in for the picture until the video's first
+	// comes: the larger image once it loads, or the thumbnail standing in
+	// for it, so that the video flies in from its tile at once.
+	still := func() *ui.Bitmap {
+		if v.bm != nil {
+			return v.bm
+		}
+		if ph := v.photo(); ph != nil {
+			return ph.Bm
+		}
+		return nil
+	}
+	// stillBox is where the still shows: the video's box, in the room the
+	// details panel leaves, so that the video flies to and from its tile's.
+	stillBox := func(bm *ui.Bitmap) viewerLayout {
+		sz := stageSize.Get()
+		return v.layout(ui.Rect{W: max(sz.Width-panel(), 0), H: sz.Height}, bm)
+	}
 	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
 		return style.Padding(0, panel(), 0, 0)
 	})).Children(func() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
+			// The still shows until the video's first picture covers it, and
+			// is the page's match with its tile: the video flies to it as
+			// the page opens, and back from it as the page closes. It stays
+			// under the video, so that a first picture landing mid-flight
+			// covers it rather than cutting the flight short. Its source is
+			// followed, not made again, so that the larger image coming
+			// changes no match.
+			ui.Image(func() ui.ImageSource {
+				a.rev.Get()
+				if bm := still(); bm != nil {
+					return bm
+				}
+				return nil
+			}).Fit(ui.Contain).Style(style.Position(style.Absolute),
+				style.Dynamic(func() style.Attr {
+					a.rev.Get()
+					bm := still()
+					if bm == nil {
+						return style.Of()
+					}
+					l := stillBox(bm)
+					return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
+				}),
+				style.Opacity(func() float32 {
+					if p.Err() != nil {
+						return 0
+					}
+					return 1
+				}),
+				ui.Animate(photoFlight(v.id)))
 			ui.Video(p).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(locales.CommonVideo())
 			ui.DynamicOn(p.Err, func(err error) {
 				if err != nil {
@@ -896,15 +944,6 @@ func (a *app) viewerVideo(v *viewer, panel func() float32, stageSize ui.Reader[u
 				}
 			})
 			ui.Show(func() bool { return p.Err() == nil && !p.Ready() }, func() {
-				// The still stands in for the picture until the first comes.
-				ui.Show(func() bool {
-					a.rev.Get()
-					return v.bm != nil
-				}, func() {
-					ui.Image(v.bm).
-						Fit(ui.Contain).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0))
-
-				})
 				a.viewerVideoWaiting()
 			})
 			ui.Show(func() bool { return p.Err() == nil && p.Ready() && p.Buffering() }, func() {

@@ -2646,10 +2646,7 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
 			a.rev.Get()
 			return p != nil && p.Bm != nil
 		}, func() {
-			img := ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
-			if !p.Video {
-				img.Style(ui.Animate(photoFlight(p.ID)))
-			}
+			ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(p.ID)))
 			if p.Video {
 				a.videoBadge(p.Duration)
 			} else if p.Live {
