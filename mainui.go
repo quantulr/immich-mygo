@@ -2577,13 +2577,19 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
 		})
 		tile.Style(style.Cursor(style.CursorPointer))
 		// Only what the timeline shows has a thumbnail, and the cache
-		// keeps what it shows lately.
-		switch {
-		case p.Bm != nil:
-			a.thumbs.touch(p)
-		case !p.loading && !p.failed:
-			a.requestThumbnail(f, p)
-		}
+		// keeps what it shows lately. The tile asks again whenever the
+		// state changes, as a load landing does: the loads allowed at
+		// once go to the tiles made first, and the others wait for a
+		// later frame.
+		ui.Effect(func() {
+			a.rev.Get()
+			switch {
+			case p.Bm != nil:
+				a.thumbs.touch(p)
+			case !p.loading && !p.failed:
+				a.requestThumbnail(f, p)
+			}
+		})
 		tile.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Button != 0 {
 				return
@@ -4743,8 +4749,11 @@ func (a *app) loadThumbnail(p *photo, attempt *int) {
 	current := *attempt
 	base, token := a.login.serverURL, a.login.user.Token
 	go func() {
-		defer func() { <-thumbLoads }()
 		bm, err := fetchThumbnail(base, token, p.ID)
+		// The slot goes before the result is published: the state change
+		// that shows it asks the tiles waiting again, and they must find
+		// the slot free.
+		<-thumbLoads
 		a.update(func() {
 			p.loading = false
 			if current != *attempt {
