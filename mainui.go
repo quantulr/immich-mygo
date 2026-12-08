@@ -1146,11 +1146,27 @@ func (a *app) windowControls(win *mygo.Window) {
 	if !ownControls {
 		return
 	}
-	top, right := float32(barMid-13), float32(18)
-	if win == a.win && a.login.stage != stageSignedIn {
-		top, right = 10, 10
+	// The view is built once, before a saved session restores or a login
+	// ends: where the buttons sit follows the stage as a binding, or they
+	// stay at the login window's corner over the main view's card.
+	loginView := func() bool {
+		a.rev.Get()
+		return win == a.win && a.login.stage != stageSignedIn
 	}
-	ui.Row().Style(style.Position(style.Absolute), style.Right(right), style.Top(top), style.Gap(2), style.Align(style.Center)).DragWindow().Children(func() {
+	ui.Row().Style(style.Position(style.Absolute),
+		style.Right(func() float32 {
+			if loginView() {
+				return 10
+			}
+			return 18
+		}),
+		style.Top(func() float32 {
+			if loginView() {
+				return 10
+			}
+			return barMid - 13
+		}),
+		style.Gap(2), style.Align(style.Center)).DragWindow().Children(func() {
 		a.controlButtons(win)
 	})
 }
