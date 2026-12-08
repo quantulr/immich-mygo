@@ -2645,12 +2645,14 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
 			}
 			return label
 		})
+		// Only while the timeline chooses is there anything to tell: a
+		// plain tile opens the photo, which its click already shows.
 		tile.Tooltip(func() string {
 			a.rev.Get()
 			if s.on {
 				return locales.CommonSelect()
 			}
-			return locales.CommonView()
+			return ""
 		})
 		tile.Style(style.Cursor(style.CursorPointer))
 		// Only what the timeline shows has a thumbnail, and the cache
