@@ -2305,7 +2305,11 @@ type timelineRow struct {
 // in rows the card fits, and the heading held at the top as they scroll
 // under it. A day loads as its heading comes into view.
 func (a *app) timeline(f *feed) {
-	rows := func() []timelineRow {
+	// The rows are a memo: a state change that leaves them as they are,
+	// as each thumbnail loading does, must not make the list take them
+	// anew. A list made anew forgets the heights it measured, and a wheel
+	// in that frame scrolls by estimates far from them.
+	rows := ui.NewMemoFunc(func() []timelineRow {
 		a.rev.Get()
 		cols := a.timelineCols()
 		out := make([]timelineRow, 0, len(f.days)*2)
@@ -2320,7 +2324,7 @@ func (a *app) timeline(f *feed) {
 			}
 		}
 		return out
-	}
+	}, slices.Equal)
 	// The bar of the selection floats over the list's end: while it shows,
 	// the list keeps room beneath its last row to scroll clear of it.
 	bottom := func() float32 {
@@ -2345,7 +2349,7 @@ func (a *app) timeline(f *feed) {
 		})
 	}).Header(func(r timelineRow) bool {
 		return r.row == 0
-	}).Style(style.Grow(1), style.Dynamic(func() style.Attr {
+	}).EstimatedRowHeight(photoTileH+photoGap).Style(style.Grow(1), style.Dynamic(func() style.Attr {
 		return style.Padding(12, 12, bottom(), 12)
 	}))
 }
