@@ -2862,19 +2862,23 @@ func (a *app) markFavorites(ids map[string]struct{}, favorite bool) {
 // bottom of the card, and the dialogs its actions open. It is built at the
 // card's level, so that it stays over the list as the list scrolls.
 func (a *app) selectBar() {
-	if !a.main.selection.on {
-		return
-	}
-	// Escape leaves the selection, unless a dialog or a focused field
-	// handles the key first.
-	ui.Overlay(func() {
-		esc := ui.Box()
-		esc.OverlayShortcut(0, ui.KeyEscape, func() {
-			a.endSelectShown()
+	// The view is built once, while nothing is chosen: the bar comes and
+	// goes with the selection, as a binding, rather than being left out.
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.main.selection.on
+	}, func() {
+		// Escape leaves the selection, unless a dialog or a focused field
+		// handles the key first.
+		ui.Overlay(func() {
+			esc := ui.Box()
+			esc.OverlayShortcut(0, ui.KeyEscape, func() {
+				a.endSelectShown()
+			})
 		})
+		a.selectionBar()
+		a.selectionDialogs()
 	})
-	a.selectionBar()
-	a.selectionDialogs()
 }
 
 // selectionBar draws the floating bar: how many assets are chosen, and the
