@@ -340,7 +340,8 @@ func (a *app) memoriesFilterControl() {
 				ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text(locales.MemoriesShowUpcoming()).Style(s.FontSize(12.5), s.TextColor(s.Palette.
 						Text), s.Grow(1), s.MinWidth(0))
-					ui.Switch(ex.upcoming, locales.MemoriesShowUpcoming()).Key("explore-memories-show-upcoming").
+					ui.Switch(ex.upcoming, "").Key("explore-memories-show-upcoming").
+						Label(locales.MemoriesShowUpcoming()).
 						OnChange(a.memoriesUpcomingChanged)
 				})
 			})

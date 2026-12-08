@@ -1548,7 +1548,7 @@ func (a *app) searchAlbumPicker() {
 			})
 			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 				ui.Text(locales.SearchMultiSelect()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
-				multi := ui.Switch(s.albumMulti, locales.SearchMultiSelectAlbums()).Key("search-album-multi").Label(locales.SearchMultiSelectAlbums())
+				multi := ui.Switch(s.albumMulti, "").Key("search-album-multi").Label(locales.SearchMultiSelectAlbums())
 				multi.OnChange(func() {
 					switch {
 					case !s.albumMulti.Peek() && len(s.albumIDs) > 1:
@@ -1797,7 +1797,7 @@ func (a *app) searchPersonPicker() {
 			})
 			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 				ui.Text(locales.SearchMultiSelect()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
-				multi := ui.Switch(s.personMulti, locales.SearchMultiSelectPersons()).Key("search-person-multi").Label(locales.SearchMultiSelectPersons())
+				multi := ui.Switch(s.personMulti, "").Key("search-person-multi").Label(locales.SearchMultiSelectPersons())
 				multi.OnChange(func() {
 					if !s.personMulti.Peek() && len(s.personIDs) > 1 {
 						// Single-select keeps the person chosen last.
