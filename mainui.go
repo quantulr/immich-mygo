@@ -3440,19 +3440,21 @@ func (a *app) albumGrid(f *feed) {
 	}, func(al *album) string { return al.ID }, func(al *album, _ ui.ListRow) {
 		cell := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(4), style.Cursor(style.CursorPointer)).Label(al.Name)
 		pressed := ui.NewSignal(false)
-		cover := ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Radius(10), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover))
-		cover.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Button != 0 {
-				return
-			}
-			switch ev.Kind {
-			case ui.PointerPress:
-				pressed.Set(true)
-			case ui.PointerRelease, ui.PointerCancel:
-				pressed.Set(false)
-			}
-		})
 		cell.Children(func() {
+			// The cover is made in the cell's column: made beside it, it
+			// takes no room of its own, and the image in it shows at no size.
+			cover := ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Radius(10), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover))
+			cover.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Button != 0 {
+					return
+				}
+				switch ev.Kind {
+				case ui.PointerPress:
+					pressed.Set(true)
+				case ui.PointerRelease, ui.PointerCancel:
+					pressed.Set(false)
+				}
+			})
 			cover.Children(func() {
 				ui.Show(func() bool {
 					a.rev.Get()
