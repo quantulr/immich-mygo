@@ -4145,6 +4145,10 @@ func uploadOverall(files []uploadFile) float64 {
 // open keeps its days, which show at once.
 func (a *app) openAlbum(al *album) {
 	a.main.albumOpen = al
+	// The page shows now, not when the album's days land: one whose days
+	// are here already loads nothing, and one whose days load waits as it
+	// opens.
+	a.changed()
 	f := &a.main.albumFeed
 	if f.source.album == al.ID && (f.loaded || f.loading) {
 		if f.loading || !f.stale {
