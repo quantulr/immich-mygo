@@ -1628,13 +1628,13 @@ func (a *app) searchAlbumChoice(al *album, pill, hover, press style.Color) {
 	trackPointer(row, ptr)
 	row.Children(func() {
 		cover := ui.Box().Style(style.Width(26), style.Height(26), style.NoShrink(true), style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
-		ui.Show(func() bool {
-			a.rev.Get()
-			return al.Bm != nil
-		}, func() {
-			cover.Children(func() { ui.Image(al.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
-		}, func() {
-			cover.Children(func() {
+		cover.Children(func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return al.Bm != nil
+			}, func() {
+				ui.Image(al.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}, func() {
 				ui.Icon(albumsIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
 			})
 		})
@@ -1874,13 +1874,13 @@ func (a *app) searchPersonTile(p *person, pill, hover, press style.Color) {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 			face := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Radius(searchPersonFace/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
 			a.loadPersonThumb(p, &a.main.people.attempt)
-			ui.Show(func() bool {
-				a.rev.Get()
-				return p.Bm != nil
-			}, func() {
-				face.Children(func() { ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
-			}, func() {
-				face.Children(func() {
+			face.Children(func() {
+				ui.Show(func() bool {
+					a.rev.Get()
+					return p.Bm != nil
+				}, func() {
+					ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+				}, func() {
 					ui.Icon(personIcon).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted))
 				})
 			})
@@ -1986,13 +1986,13 @@ func (a *app) personFace(p *person, size float32) {
 	if p != nil {
 		a.loadPersonThumb(p, &a.main.people.attempt)
 	}
-	ui.Show(func() bool {
-		a.rev.Get()
-		return p != nil && p.Bm != nil
-	}, func() {
-		face.Children(func() { ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
-	}, func() {
-		face.Children(func() {
+	face.Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return p != nil && p.Bm != nil
+		}, func() {
+			ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, func() {
 			ui.Icon(personIcon).Style(style.Width(size*0.6), style.Height(size*0.6), style.TextColor(style.Palette.TextMuted))
 		})
 	})

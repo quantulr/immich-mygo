@@ -458,13 +458,13 @@ func (a *app) memoryCover(cover ui.Element, m *memory) {
 			a.loadThumbnail(m.Cover, &ex.attempt)
 		}
 	})
-	ui.Show(func() bool {
-		a.rev.Get()
-		return m.Cover != nil && m.Cover.Bm != nil
-	}, func() {
-		cover.Children(func() { ui.Image(m.Cover.Bm).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill)) })
-	}, func() {
-		cover.Children(func() {
+	cover.Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return m.Cover != nil && m.Cover.Bm != nil
+		}, func() {
+			ui.Image(m.Cover.Bm).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+		}, func() {
 			ui.Icon(photosIcon).Style(s.Width(24), s.Height(24), s.TextColor(s.Palette.TextMuted))
 		})
 	})
@@ -579,13 +579,13 @@ func (a *app) explorePersonFace(p *person, size float32) {
 			a.loadPersonThumb(p, &a.main.people.attempt)
 		}
 	})
-	ui.Show(func() bool {
-		a.rev.Get()
-		return p.Bm != nil
-	}, func() {
-		face.Children(func() { ui.Image(p.Bm).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill)) })
-	}, func() {
-		face.Children(func() {
+	face.Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return p.Bm != nil
+		}, func() {
+			ui.Image(p.Bm).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+		}, func() {
 			ui.Icon(personIcon).Style(s.Width(size*0.6), s.Height(size*0.6), s.TextColor(s.Palette.TextMuted))
 		})
 	})
