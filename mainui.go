@@ -1876,7 +1876,17 @@ func (a *app) searchPersonTile(p *person, pill, hover, press style.Color) {
 	tile.Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 			face := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Radius(searchPersonFace/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
-			a.loadPersonThumb(p, &a.main.people.attempt)
+			// The face asks for its thumbnail as it comes into view, and
+			// again whenever the state changes, as a load landing does: the
+			// loads allowed at once go to the faces made first, and the
+			// others wait for a later frame.
+			shown := face.InView(ui.InViewOptions{})
+			ui.Effect(func() {
+				a.rev.Get()
+				if shown.Get() {
+					a.loadPersonThumb(p, &a.main.people.attempt)
+				}
+			})
 			face.Children(func() {
 				ui.Show(func() bool {
 					a.rev.Get()
@@ -1987,7 +1997,13 @@ func (a *app) searchPersonSummary() {
 func (a *app) personFace(p *person, size float32) {
 	face := ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Radius(size/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
 	if p != nil {
-		a.loadPersonThumb(p, &a.main.people.attempt)
+		// The face asks for its thumbnail again whenever the state changes,
+		// as a load landing does: the loads allowed at once may have turned
+		// it away when it was made.
+		ui.Effect(func() {
+			a.rev.Get()
+			a.loadPersonThumb(p, &a.main.people.attempt)
+		})
 	}
 	face.Children(func() {
 		ui.Show(func() bool {
@@ -4830,8 +4846,11 @@ func (a *app) loadPersonThumb(p *person, attempt *int) {
 	current := *attempt
 	base, token := a.login.serverURL, a.login.user.Token
 	go func() {
-		defer func() { <-thumbLoads }()
 		bm, err := fetchPersonThumbnail(base, token, p.ID)
+		// The slot goes before the result is published: the state change
+		// that shows it asks the faces waiting again, and they must find
+		// the slot free.
+		<-thumbLoads
 		a.update(func() {
 			p.loading = false
 			if current != *attempt {
