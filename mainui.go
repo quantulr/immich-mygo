@@ -2366,7 +2366,10 @@ func (a *app) timeline(f *feed) {
 	}).Header(func(r timelineRow) bool {
 		return r.row == 0
 	}).EstimatedRowHeight(photoTileH+photoGap).Style(style.Grow(1), style.Dynamic(func() style.Attr {
-		return style.Padding(12, 12, bottom(), 12)
+		// No padding at the top: a scroll container clips to its padding box,
+		// so rows scrolled above the content box would paint in a top
+		// padding strip, above the heading pinned at the content box's top.
+		return style.Padding(0, 12, bottom(), 12)
 	}))
 }
 
