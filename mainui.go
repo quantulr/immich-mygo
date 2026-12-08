@@ -140,6 +140,9 @@ type feed struct {
 	// loaded again, by asset ID, whose pixels the fresh days take instead
 	// of loading them anew.
 	carried map[string]*photo
+	// scroll keeps where the feed's list showed, across the image page and
+	// the list being made again, which take it with them.
+	scroll *ui.ScrollState
 }
 
 // peopleList is the people the search's people picker offers, and how
@@ -2321,6 +2324,11 @@ type timelineRow struct {
 // in rows the card fits, and the heading held at the top as they scroll
 // under it. A day loads as its heading comes into view.
 func (a *app) timeline(f *feed) {
+	// The list is made anew as the image page opens over the section: the
+	// scroll state outlives it, and puts it back where it showed.
+	if f.scroll == nil {
+		f.scroll = ui.NewScrollState()
+	}
 	// The rows are a memo: a state change that leaves them as they are,
 	// as each thumbnail loading does, must not make the list take them
 	// anew. A list made anew forgets the heights it measured, and a wheel
@@ -2370,7 +2378,7 @@ func (a *app) timeline(f *feed) {
 		// so rows scrolled above the content box would paint in a top
 		// padding strip, above the heading pinned at the content box's top.
 		return style.Padding(0, 12, bottom(), 12)
-	}))
+	})).TrackScroll(f.scroll)
 }
 
 // searchPage shows the results of the header's search: a grid of what
@@ -2404,6 +2412,11 @@ type searchRow struct {
 // searchGrid shows the results in the rows the card fits, with a footer for
 // the pages still to come.
 func (a *app) searchGrid(f *feed) {
+	// As the timeline's: the list goes as the image page opens over it, and
+	// the state brings it back where it showed.
+	if f.scroll == nil {
+		f.scroll = ui.NewScrollState()
+	}
 	rows := func() []searchRow {
 		a.rev.Get()
 		cols := a.timelineCols()
@@ -2434,6 +2447,7 @@ func (a *app) searchGrid(f *feed) {
 	})
 	list.EndReached(func(int) { a.loadSearchMoreIfNeeded() })
 	list.Style(style.Grow(1), style.Padding(12))
+	list.TrackScroll(f.scroll)
 }
 
 // searchFooter is the last row of the results: a page on its way, or one
