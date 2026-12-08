@@ -520,8 +520,10 @@ type viewerStageKey struct {
 // stage, with the arrows beside it. The keyboard's left and right arrows
 // walk the timeline, Escape returns to it, and +, - and 0 zoom. The wheel
 // and a pinch zoom about the pointer, a double click toggles between fit
-// and twice it, and dragging a zoomed photo pans it.
-func (a *app) photoPage(v *viewer) {
+// and twice it, and dragging a zoomed photo pans it. stageSize is the card
+// stage's, which is laid out before the page opens: the photo is placed by
+// it on the page's first frame, and matches its tile there.
+func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 	// The page stays as the viewer walks the timeline: what it shows is read
 	// where it is used, from the asset the viewer is on now.
 	isVideo := func() bool {
@@ -553,7 +555,6 @@ func (a *app) photoPage(v *viewer) {
 		v.focusStage = false
 	}
 	c := ui.Current()
-	stageSize := stage.Size()
 	hover := ui.NewSignal(false)
 	stage.OnHover(func(in bool) { hover.Set(in) })
 	// The details panel stands over the stage's right side, clear of its

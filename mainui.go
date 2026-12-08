@@ -2124,7 +2124,13 @@ func (a *app) controlButton(icon *ui.SVG, label string) ui.Element {
 // loading them went. The image page and the section cross-fade in a box
 // that stays, so that a photo may fly from its tile to the page and back.
 func (a *app) cardBody() {
-	ui.Box().Key("card-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+	stage := ui.Box().Key("card-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip))
+	// The stage's size outlives the image page: the page places its photo by
+	// it on the first frame, when the box it makes over the stage is not laid
+	// out yet. Read from that box, the photo would be built a frame late, and
+	// miss the match with its tile.
+	stageSize := stage.Size()
+	stage.Children(func() {
 		ui.DynamicOn(func() *viewer {
 			a.rev.Get()
 			return a.main.viewer
@@ -2136,7 +2142,7 @@ func (a *app) cardBody() {
 				return
 			}
 			ui.Box().Key("card-photo-page").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), photoStage).Children(func() {
-				a.photoPage(v)
+				a.photoPage(v, stageSize)
 			})
 		})
 	})
