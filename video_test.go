@@ -209,13 +209,13 @@ func TestVideoPageKeepsTheStillWithoutWindow(t *testing.T) {
 
 	// No zoom of a video: not with the wheel, not with a double click, and
 	// no bar to step it.
-	tt.Wheel(600, 400, 0, -120)
+	tt.Wheel(ui.Point{X: 600, Y: 400}, 0, -120, false, 0)
 	if z := a.main.viewer.zoomFactor(); z != 1 {
 		t.Errorf("zoom %v after the wheel on a video, want 1", z)
 	}
 	tt.Advance(600 * time.Millisecond)
-	tt.ClickAt(600, 400)
-	tt.ClickAt(600, 400)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 600, Y: 400}, 0)
 	tt.Frame()
 	if z := a.main.viewer.zoomFactor(); z != 1 {
 		t.Errorf("zoom %v after a double click on a video, want 1", z)

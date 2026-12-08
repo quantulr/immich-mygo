@@ -818,7 +818,7 @@ func TestPhotoPageZoom(t *testing.T) {
 
 	// The wheel zooms about the pointer, and the percentage goes back to
 	// fit.
-	tt.Wheel(600, 400, 0, -120)
+	tt.Wheel(ui.Point{X: 600, Y: 400}, 0, -120, false, 0)
 	if z := a.main.viewer.zoomFactor(); z <= 1 {
 		t.Errorf("zoom %v after the wheel, want more than 1", z)
 	}
@@ -836,15 +836,15 @@ func TestPhotoPageZoom(t *testing.T) {
 
 	// A double click zooms to twice the fit, and again shows it at fit.
 	tt.Advance(600 * time.Millisecond)
-	tt.ClickAt(600, 400)
-	tt.ClickAt(600, 400)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 600, Y: 400}, 0)
 	tt.Frame()
 	if z := a.main.viewer.zoomFactor(); z != 2 {
 		t.Errorf("zoom %v after a double click, want 2", z)
 	}
 	tt.Advance(600 * time.Millisecond)
-	tt.ClickAt(600, 400)
-	tt.ClickAt(600, 400)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 600, Y: 400}, 0)
 	tt.Frame()
 	if z := a.main.viewer.zoomFactor(); z != 1 {
 		t.Errorf("zoom %v after another double click, want 1", z)
@@ -852,15 +852,15 @@ func TestPhotoPageZoom(t *testing.T) {
 
 	// A drag pans the zoomed photo.
 	tt.Advance(600 * time.Millisecond)
-	tt.ClickAt(600, 400)
-	tt.ClickAt(600, 400)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 2)
+	tt.ReleaseButton(ui.Point{X: 600, Y: 400}, 0)
 	tt.Frame()
 	beforeX, beforeY := a.main.viewer.panX, a.main.viewer.panY
 	tt.Advance(600 * time.Millisecond)
-	tt.Press(600, 400)
-	tt.Move(540, 360)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 1)
+	tt.MoveTo(ui.Point{X: 540, Y: 360})
 	tt.Frame()
-	tt.Release(540, 360)
+	tt.ReleaseButton(ui.Point{X: 540, Y: 360}, 0)
 	tt.Frame()
 	if a.main.viewer.panX >= beforeX || a.main.viewer.panY >= beforeY {
 		t.Errorf("pan (%v, %v) after a drag, was (%v, %v)",
@@ -960,11 +960,11 @@ func TestPhotoPageDetails(t *testing.T) {
 	if z := a.main.viewer.zoomFactor(); z != 1 {
 		t.Errorf("zoom %v on opening the details, want 1", z)
 	}
-	tt.Wheel(1050, 300, 0, -120)
+	tt.Wheel(ui.Point{X: 1050, Y: 300}, 0, -120, false, 0)
 	if z := a.main.viewer.zoomFactor(); z != 1 {
 		t.Errorf("zoom %v after the wheel over the details, want 1", z)
 	}
-	tt.Wheel(600, 400, 0, -120)
+	tt.Wheel(ui.Point{X: 600, Y: 400}, 0, -120, false, 0)
 	if z := a.main.viewer.zoomFactor(); z <= 1 {
 		t.Errorf("zoom %v after the wheel over the photo, want more than 1", z)
 	}
@@ -1374,7 +1374,7 @@ func TestLivePhotoBadge(t *testing.T) {
 	}
 
 	// Holding the still plays its motion; letting go stops it.
-	tt.Press(600, 400)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 1)
 	tt.Frame()
 	tt.Advance(150 * time.Millisecond)
 	tt.Frame()
@@ -1386,15 +1386,15 @@ func TestLivePhotoBadge(t *testing.T) {
 	if !a.main.viewer.liveOn {
 		t.Error("holding the still did not play its motion")
 	}
-	tt.Release(600, 400)
+	tt.ReleaseButton(ui.Point{X: 600, Y: 400}, 0)
 	tt.Frame()
 	if a.main.viewer.liveOn {
 		t.Error("the motion kept playing after the press ended")
 	}
 
 	// A quick press is no hold.
-	tt.Press(600, 400)
-	tt.Release(600, 400)
+	tt.PressButton(ui.Point{X: 600, Y: 400}, 0, 1)
+	tt.ReleaseButton(ui.Point{X: 600, Y: 400}, 0)
 	tt.Frame()
 	if a.main.viewer.liveOn {
 		t.Error("a quick press played the motion")
@@ -1538,7 +1538,7 @@ func TestTimelineLoadsScrolledDays(t *testing.T) {
 		t.Fatal("the day below the view loaded before it showed")
 	}
 
-	tt.Scroll(600, 400, 0, 20000)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 20000)
 	tt.Frame()
 	tt.Frame()
 	waitFor(t, "the day scrolled to", func() bool {

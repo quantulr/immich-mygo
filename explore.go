@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"immich-mygo/immichapi"
@@ -74,6 +75,9 @@ type exploreState struct {
 	// stale tells that the account's assets changed since the memories
 	// loaded, which showing them loads again.
 	stale bool
+	// gen numbers the loaded memory lists, so that the memories' page
+	// builds its grid anew when a load replaces them.
+	gen int
 	// total is how many memories the account holds, as the server counts
 	// them, which the memories' page names above its grid.
 	total int
@@ -84,10 +88,17 @@ type exploreState struct {
 	// memories' page.
 	open exploreOpen
 	// filtersOpen shows the memories page's filter panel under the title
-	// bar's button.
-	filtersOpen bool
-	// peopleGrid scrolls the people's page, keeping its place as it shows.
-	peopleGrid ui.GridState
+	// bar's button, and upcoming is its choice: whether to show the
+	// memories the server has not shown yet.
+	filtersOpen *ui.Signal[bool]
+	upcoming    *ui.Signal[bool]
+}
+
+func newExploreState() exploreState {
+	return exploreState{
+		filtersOpen: ui.NewSignal(false),
+		upcoming:    ui.NewSignal(false),
+	}
 }
 
 // The Explore page's spacing and sizes, in DIPs. explorePeoplePreview bounds
@@ -215,6 +226,7 @@ func (a *app) loadExplore() {
 	ex.loading, ex.stale, ex.err = true, false, nil
 	ex.attempt++
 	attempt := ex.attempt
+	a.changed()
 	day := time.Now().Format("2006-01-02")
 	base, token := a.login.serverURL, a.login.user.Token
 	showUpcoming := a.preferences.ShowUpcomingMemories
@@ -241,6 +253,7 @@ func (a *app) loadExplore() {
 				}
 			}
 			ex.memories = memories
+			ex.gen++
 			ex.total = total
 			ex.loaded = true
 			ex.day = day
@@ -280,6 +293,7 @@ func (a *app) retryExplorePeople() {
 // for the memories again for it: with the memories the server shows later,
 // or without them, as the Immich web client's filter does.
 func (a *app) memoriesUpcomingChanged() {
+	a.preferences.ShowUpcomingMemories = a.main.explore.upcoming.Peek()
 	if err := appPrefs.save(a.preferences); err != nil {
 		log.Printf("saving the preferences: %v", err)
 	}
@@ -292,75 +306,75 @@ func (a *app) memoriesUpcomingChanged() {
 // memoriesFilterControl is the title bar's filter button over the memories
 // page, and the panel it opens: whether to show the memories the server has
 // not shown yet, as the Immich web client offers.
-func (a *app) memoriesFilterControl(c *ui.Context) {
+func (a *app) memoriesFilterControl() {
 	ex := &a.main.explore
-	t := c.Theme()
+
 	label := locales.SearchFilters()
-	b := ui.ButtonBase(c.Key("explore-memories-filter")).Size(28, 26).Radius(6).
-		Center().Label(label).Tooltip(label)
-	switch {
-	case b.Pressed():
-		b.Background(t.SurfacePressed)
-	case ex.filtersOpen, b.Hovered():
-		b.Background(t.SurfaceHover)
-	}
-	b.Children(func() { ui.Icon(c, filterIcon).Size(15, 15).TextColor(t.TextMuted) })
-	if b.Clicked() {
-		ex.filtersOpen = !ex.filtersOpen
-	}
-	ui.PopoverBase(c, b, &ex.filtersOpen, func(panel ui.Element) {
+	b := ui.ButtonBase().Key("explore-memories-filter").Style(s.Width(28), s.Height(26), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		s.Dynamic(func() s.Attr {
+			if ex.filtersOpen.Get() {
+				return s.Background(s.Palette.SurfaceHover)
+			}
+			return s.Attr{}
+		})).Label(label).Tooltip(label)
+	b.Children(func() { ui.Icon(filterIcon).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted)) })
+	b.OnClick(func() {
+		ex.filtersOpen.Set(!ex.filtersOpen.Peek())
+		a.changed()
+	})
+	ui.PopoverBase(b, ex.filtersOpen, func(panel ui.Element) {
 		// It comes in and goes by scale and fade, from the corner it is
 		// attached by, never a blur: MyGo paints a blurred element into a
 		// layer of its own, where the glass would read an empty backdrop.
-		panel.AttachTo(b, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(6, 0, 0, 0).
-			Width(280).Clip().Radius(14).Padding(14).Material(glass.Glass{}).
-			TransformOrigin(1, 0).
-			Transition(ui.ElementTransition{
-				Animation:    &memoriesFilterMotion,
-				Enter:        &ui.Motion{Scale: 0.96, Y: -4},
-				Exit:         &ui.Motion{Scale: 0.96, Y: -4},
-				ExitDuration: 110 * time.Millisecond,
-			})
+		panel.Style(s.Width(280), s.Overflow(s.Clip), s.Radius(14), s.Padding(14),
+			s.Origin(1, 0),
+			s.Enter(s.Scale(0.96), s.Opacity(0), s.Translate(0, -4)),
+			s.Exit(s.Scale(0.96), s.Opacity(0), s.Translate(0, -4)),
+			ui.Animate(&ui.Transition{Animation: memoriesFilterMotion, Pose: true, Opacity: true, Colors: true, ExitDuration: 110 * time.Millisecond})).
+			Material(glass.Glass{})
 		panel.Children(func() {
-			ui.Column(c).FillWidth().Gap(10).Children(func() {
-				ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(t.Text)
-				ui.Row(c).FillWidth().Height(24).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, locales.MemoriesShowUpcoming()).FontSize(12.5).
-						TextColor(t.Text).Grow(1).MinWidth(0)
-					ui.Switch(c.Key("explore-memories-show-upcoming"),
-						&a.preferences.ShowUpcomingMemories).
-						Label(locales.MemoriesShowUpcoming()).
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text))
+				ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Gap(10), s.Align(s.Center)).Children(func() {
+					ui.Text(locales.MemoriesShowUpcoming()).Style(s.FontSize(12.5), s.TextColor(s.Palette.
+						Text), s.Grow(1), s.MinWidth(0))
+					ui.Switch(ex.upcoming, locales.MemoriesShowUpcoming()).Key("explore-memories-show-upcoming").
 						OnChange(a.memoriesUpcomingChanged)
 				})
 			})
 		})
-	})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6})
 }
 
 // explorePage shows the Explore section: its own page, or the people's or
 // the memories' page that its sections open.
-func (a *app) explorePage(c *ui.Context) {
-	switch a.main.explore.open {
-	case exploreOpenPeople:
-		a.explorePeoplePage(c)
-	case exploreOpenMemories:
-		a.exploreMemoriesPage(c)
-	default:
-		a.exploreHome(c)
-	}
+func (a *app) explorePage() {
+	ui.DynamicOn(func() exploreOpen {
+		a.rev.Get()
+		return a.main.explore.open
+	}, func(open exploreOpen) {
+		switch open {
+		case exploreOpenPeople:
+			a.explorePeoplePage()
+		case exploreOpenMemories:
+			a.exploreMemoriesPage()
+		default:
+			a.exploreHome()
+		}
+	})
 }
 
 // exploreHome shows the section's own page: one row of the account's
 // memories and one of the people it knows, each with the way to its page
 // for the rest. The cards and faces themselves open nothing yet.
-func (a *app) exploreHome(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		ui.Scroll(c.Key("explore-page")).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().
-				Padding(explorePad, explorePad, explorePad+12, explorePad).
-				Gap(exploreSectionGap).Children(func() {
-				a.exploreMemories(c)
-				a.explorePeople(c)
+func (a *app) exploreHome() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.ScrollView().Key("explore-page").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(explorePad, explorePad, explorePad+12, explorePad), s.Gap(exploreSectionGap)).Children(func() {
+				a.exploreMemories()
+				a.explorePeople()
 			})
 		})
 	})
@@ -368,264 +382,283 @@ func (a *app) exploreHome(c *ui.Context) {
 
 // exploreMemories is the page's memories section: a row of them, a card a
 // lane, with the way to all of them beside its name.
-func (a *app) exploreMemories(c *ui.Context) {
+func (a *app) exploreMemories() {
 	ex := &a.main.explore
-	ui.Column(c).FillWidth().Gap(exploreHeaderGap).Children(func() {
-		var viewAll func()
-		if ex.err == nil && ex.loaded && len(ex.memories) > 0 {
-			viewAll = a.openExploreMemories
-		}
-		a.exploreSectionHeader(c, locales.ExploreOnThisDay(), "explore-all-memories", viewAll)
-		switch {
-		case ex.err != nil:
+	ui.Column().Style(s.Width(s.Fill), s.Gap(exploreHeaderGap)).Children(func() {
+		a.exploreSectionHeader(locales.ExploreOnThisDay(), "explore-all-memories",
+			func() bool { return ex.err == nil && ex.loaded && len(ex.memories) > 0 },
+			a.openExploreMemories)
+		ui.Show(func() bool { a.rev.Get(); return ex.err != nil }, func() {
 			title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.retryExploreMemories
 			if errors.Is(ex.err, errSessionExpired) {
 				title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 			}
-			a.exploreNote(c, errorIcon, title, ex.err.Error(), action, fn, memoryNoteMinH, false)
-		case !ex.loaded:
-			a.exploreNote(c, nil, locales.CommonLoadingEllipsis(), "", "", nil, memoryNoteMinH, true)
-		case len(ex.memories) == 0:
-			a.exploreNote(c, photosIcon, locales.ExploreMemoriesEmpty(), "",
-				locales.CommonRefresh(), a.retryExploreMemories, memoryNoteMinH, false)
-		default:
-			ui.ScrollHorizontal(c.Key("explore-memory-row")).FillWidth().
-				Gap(memoryCardGap).Children(func() {
-				for _, m := range ex.memories {
-					a.memoryCard(c, m)
-				}
+			a.exploreNote(errorIcon, title, ex.err.Error(), action, fn, memoryNoteMinH, false)
+		}, func() {
+			ui.Show(func() bool { a.rev.Get(); return !ex.loaded }, func() {
+				a.exploreNote(nil, locales.CommonLoadingEllipsis(), "", "", nil, memoryNoteMinH, true)
+			}, func() {
+				ui.Show(func() bool { a.rev.Get(); return len(ex.memories) == 0 }, func() {
+					a.exploreNote(photosIcon, locales.ExploreMemoriesEmpty(), "",
+						locales.CommonRefresh(), a.retryExploreMemories, memoryNoteMinH, false)
+				}, func() {
+					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.Gap(memoryCardGap)).Key("explore-memory-row").
+						Children(func() {
+							ui.For(func() []*memory {
+								a.rev.Get()
+								return ex.memories
+							}, func(m *memory) string { return m.ID }, a.memoryCard)
+						})
+				})
 			})
-		}
+		})
 	})
 }
 
 // memoryCard shows one memory in the page's row: its cover filling a card,
 // with its title over a shade at the card's foot.
-func (a *app) memoryCard(c *ui.Context, m *memory) {
-	cover := ui.Box(c.Key("explore-memory-" + m.ID)).Width(memoryCardW).Shrink(0).
-		AspectRatio(memoryCoverRatio).Radius(12).Clip().
-		Background(c.Theme().SurfaceHover)
-	a.memoryCover(c, cover, m)
+func (a *app) memoryCard(m *memory) {
+	cover := ui.Box().Key("explore-memory-"+m.ID).Style(s.Width(memoryCardW), s.NoShrink(true), s.AspectRatio(memoryCoverRatio), s.Radius(12), s.Overflow(s.Clip), s.Background(s.Palette.
+		SurfaceHover), s.Align(s.Center), s.Justify(s.Center))
+	a.memoryCover(cover, m)
 }
 
 // memoryTile shows one memory in the memories' page: its cover filling a
 // cell of the page's grid.
-func (a *app) memoryTile(c *ui.Context, m *memory) {
-	cover := ui.Box(c.Key("explore-all-memory-" + m.ID)).
-		Height(explorePageMemoryH).Radius(12).Clip().
-		Background(c.Theme().SurfaceHover)
-	a.memoryCover(c, cover, m)
+func (a *app) memoryTile(m *memory) {
+	cover := ui.Box().Key("explore-all-memory-"+m.ID).
+		Style(s.Height(explorePageMemoryH), s.Radius(12), s.Overflow(s.Clip), s.Background(s.Palette.
+			SurfaceHover), s.Align(s.Center), s.Justify(s.Center))
+	a.memoryCover(cover, m)
 }
 
 // memoryGroupTitle names a group of the memories' page across its grid, as
 // the Immich web client names the memories it has not shown yet and the rest.
-func (a *app) memoryGroupTitle(c *ui.Context, key, title string) {
-	ui.Text(c.Key(key), title).ColumnSpan(memoryPageCols).
-		FontSize(15).FontWeight(600).TextColor(c.Theme().Text)
+func (a *app) memoryGroupTitle(key, title string) {
+	ui.Text(title).Key(key).Style(s.ColumnSpan(int16(memoryPageCols)), s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.
+		Text))
 }
 
 // memoryCover fills a memory's card with its thumbnail, the heart of a
 // saved memory at its top, and its title over a shade at its foot, as the
 // Immich web client shows memories.
-func (a *app) memoryCover(c *ui.Context, cover ui.Element, m *memory) {
-	t := c.Theme()
+func (a *app) memoryCover(cover ui.Element, m *memory) {
 	ex := &a.main.explore
-	if m.Cover != nil {
-		switch {
-		case m.Cover.Bm != nil:
+	shown := cover.InView(ui.InViewOptions{})
+	ui.Effect(func() {
+		a.rev.Get()
+		if m.Cover == nil {
+			return
+		}
+		if m.Cover.Bm != nil {
 			a.thumbs.touch(m.Cover)
-		case cover.InView() && !m.Cover.loading && !m.Cover.failed:
+			return
+		}
+		if shown.Get() && !m.Cover.loading && !m.Cover.failed {
 			a.loadThumbnail(m.Cover, &ex.attempt)
 		}
-	}
-	if m.Cover != nil && m.Cover.Bm != nil {
-		cover.Children(func() { ui.Image(c, m.Cover.Bm).Fill().Fit(ui.Cover) })
-	} else {
-		cover.Center().Children(func() {
-			ui.Icon(c, photosIcon).Size(24, 24).TextColor(t.TextMuted)
+	})
+	ui.Show(func() bool {
+		a.rev.Get()
+		return m.Cover != nil && m.Cover.Bm != nil
+	}, func() {
+		cover.Children(func() { ui.Image(m.Cover.Bm).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill)) })
+	}, func() {
+		cover.Children(func() {
+			ui.Icon(photosIcon).Style(s.Width(24), s.Height(24), s.TextColor(s.Palette.TextMuted))
 		})
-	}
+	})
 	if m.Saved {
 		cover.Children(func() {
-			ui.Box(c).Absolute().Left(memoryTitleInset).Top(memoryTitleInset).
+			ui.Box().Style(s.Position(s.Absolute), s.Left(memoryTitleInset), s.Top(memoryTitleInset)).
 				IgnoreInput(true).Children(func() {
-				ui.Icon(c, favoritesOnIcon).Size(18, 18).
-					TextColor(ui.RGBA(255, 255, 255, 0.95))
+				ui.Icon(favoritesOnIcon).Style(s.Width(18), s.Height(18), s.TextColor(s.RGBA(255, 255, 255, 0.95)))
 			})
 		})
 	}
 	cover.Children(func() {
-		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(memoryTitleFade).
-			IgnoreInput(true).
-			Gradient(ui.RGBA(0, 0, 0, 0.55), ui.RGBA(0, 0, 0, 0), 0)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(memoryTitleFade), ui.GradientFill(ui.LinearGradient{From: s.RGBA(0, 0, 0, 0.55), To: s.RGBA(0, 0, 0, 0), Angle: 0})).IgnoreInput(true)
+
 	})
 	title := memoryLaneTitle(m, time.Now())
 	cover.Children(func() {
-		ui.Box(c).Absolute().Left(memoryTitleInset).Right(memoryTitleInset).
-			Bottom(memoryTitleInset - 4).IgnoreInput(true).Children(func() {
-			ui.Text(c, title).MinWidth(0).SingleLine().
-				Ellipsis("…").FontSize(15).FontWeight(500).
-				TextColor(ui.RGBA(255, 255, 255, 0.96))
+		ui.Box().Style(s.Position(s.Absolute), s.Left(memoryTitleInset), s.Right(memoryTitleInset), s.Bottom(memoryTitleInset-4)).IgnoreInput(true).Children(func() {
+			ui.Text(title).Style(s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.FontSize(15), s.FontWeight(500), s.TextColor(s.RGBA(255, 255, 255, 0.96)))
 		})
 	})
 }
 
 // explorePeople is the page's people section: one row of the faces the
 // account knows, with the way to all of them beside its name.
-func (a *app) explorePeople(c *ui.Context) {
+func (a *app) explorePeople() {
 	people := &a.main.people
-	ui.Column(c).FillWidth().Gap(exploreHeaderGap).Children(func() {
-		var viewAll func()
-		if people.err == nil && people.loaded && len(people.people) > 0 {
-			viewAll = a.openExplorePeople
-		}
-		a.exploreSectionHeader(c, locales.CommonPeople(), "explore-all-people", viewAll)
-		switch {
-		case people.err != nil:
+	ui.Column().Style(s.Width(s.Fill), s.Gap(exploreHeaderGap)).Children(func() {
+		a.exploreSectionHeader(locales.CommonPeople(), "explore-all-people",
+			func() bool { return people.err == nil && people.loaded && len(people.people) > 0 },
+			a.openExplorePeople)
+		ui.Show(func() bool { a.rev.Get(); return people.err != nil }, func() {
 			title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.retryExplorePeople
 			if errors.Is(people.err, errSessionExpired) {
 				title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 			}
-			a.exploreNote(c, errorIcon, title, people.err.Error(), action, fn, explorePersonNoteH, false)
-		case !people.loaded:
-			a.exploreNote(c, nil, locales.LoadingPeopleEllipsis(), "", "", nil, explorePersonNoteH, true)
-		case len(people.people) == 0:
-			a.exploreNote(c, personIcon, locales.ExplorePeopleEmpty(), "",
-				locales.CommonRefresh(), a.retryExplorePeople, explorePersonNoteH, false)
-		default:
-			shown := people.people
-			if len(shown) > explorePeoplePreview {
-				shown = shown[:explorePeoplePreview]
-			}
-			ui.ScrollHorizontal(c.Key("explore-people-row")).FillWidth().
-				Gap(explorePersonGap).Children(func() {
-				for _, p := range shown {
-					a.explorePerson(c, p)
-				}
+			a.exploreNote(errorIcon, title, people.err.Error(), action, fn, explorePersonNoteH, false)
+		}, func() {
+			ui.Show(func() bool { a.rev.Get(); return !people.loaded }, func() {
+				a.exploreNote(nil, locales.LoadingPeopleEllipsis(), "", "", nil, explorePersonNoteH, true)
+			}, func() {
+				ui.Show(func() bool { a.rev.Get(); return len(people.people) == 0 }, func() {
+					a.exploreNote(personIcon, locales.ExplorePeopleEmpty(), "",
+						locales.CommonRefresh(), a.retryExplorePeople, explorePersonNoteH, false)
+				}, func() {
+					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.Gap(explorePersonGap)).Key("explore-people-row").
+						Children(func() {
+							ui.For(func() []*person {
+								a.rev.Get()
+								shown := people.people
+								if len(shown) > explorePeoplePreview {
+									shown = shown[:explorePeoplePreview]
+								}
+								return shown
+							}, func(p *person) string { return p.ID }, a.explorePerson)
+						})
+				})
 			})
-		}
+		})
 	})
 }
 
 // exploreSectionHeader names a section of the page's own, with the way to
-// its page when viewAll is not nil.
-func (a *app) exploreSectionHeader(c *ui.Context, title, key string, viewAll func()) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(15).FontWeight(600).TextColor(t.Text)
-		ui.Spacer(c)
-		if viewAll == nil {
-			return
-		}
-		label := locales.CommonViewAll()
-		b := ui.ButtonBase(c.Key(key)).Height(22).Padding(0, 6).Radius(6).
-			Label(label).Tooltip(label)
-		switch {
-		case b.Pressed():
-			b.Background(t.SurfacePressed)
-		case b.Hovered():
-			b.Background(t.SurfaceHover)
-		}
-		b.Children(func() {
-			ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
+// its page while has tells there is one.
+func (a *app) exploreSectionHeader(title, key string, has func() bool, open func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center)).Children(func() {
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		ui.Spacer()
+		ui.Show(func() bool {
+			a.rev.Get()
+			return has()
+		}, func() {
+			label := locales.CommonViewAll()
+			b := ui.ButtonBase().Key(key).Style(s.Height(22), s.Padding(0, 6), s.Radius(6),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.Pressed(s.Background(s.Palette.SurfacePressed))).
+				Label(label).Tooltip(label)
+			b.Children(func() {
+				ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+			b.OnClick(open)
 		})
-		if b.Clicked() {
-			viewAll()
-		}
 	})
 }
 
 // explorePerson shows one person of the preview: their face, and their name
 // beneath it when they have one, in a tile of the row. The text keeps its
 // line without a name, so the faces of the row stay level.
-func (a *app) explorePerson(c *ui.Context, p *person) {
-	t := c.Theme()
-	ui.Column(c.Key("explore-person-" + p.ID)).Width(explorePersonW).Shrink(0).Gap(6).
+func (a *app) explorePerson(p *person) {
+	ui.Column().Key("explore-person-"+p.ID).Style(s.Width(explorePersonW), s.NoShrink(true), s.Gap(6)).
 		Children(func() {
-			ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-				a.explorePersonFace(c, p, explorePersonFace)
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+				a.explorePersonFace(p, explorePersonFace)
 			})
-			ui.Text(c, p.Name).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
-				TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
+			ui.Text(func() string {
+				a.rev.Get()
+				return p.Name
+			}).Style(s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Center), s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.
+				Text))
 		})
 }
 
 // explorePersonFace is a person's round face, as wide as size, loading it
 // when it comes into view.
-func (a *app) explorePersonFace(c *ui.Context, p *person, size float32) {
-	t := c.Theme()
-	face := ui.Box(c).Size(size, size).Shrink(0).
-		Radius(size / 2).Clip().Background(t.SurfaceHover)
-	if face.InView() {
-		a.loadPersonThumb(p, &a.main.people.attempt)
-	}
-	if p.Bm != nil {
-		face.Children(func() { ui.Image(c, p.Bm).Fill().Fit(ui.Cover) })
-	} else {
-		face.Center().Children(func() {
-			ui.Icon(c, personIcon).Size(size*0.6, size*0.6).TextColor(t.TextMuted)
+func (a *app) explorePersonFace(p *person, size float32) {
+	face := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Overflow(s.Clip), s.Background(s.Palette.
+		SurfaceHover), s.Align(s.Center), s.Justify(s.Center))
+	shown := face.InView(ui.InViewOptions{})
+	ui.Effect(func() {
+		a.rev.Get()
+		if shown.Get() {
+			a.loadPersonThumb(p, &a.main.people.attempt)
+		}
+	})
+	ui.Show(func() bool {
+		a.rev.Get()
+		return p.Bm != nil
+	}, func() {
+		face.Children(func() { ui.Image(p.Bm).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill)) })
+	}, func() {
+		face.Children(func() {
+			ui.Icon(personIcon).Style(s.Width(size*0.6), s.Height(size*0.6), s.TextColor(s.Palette.TextMuted))
 		})
-	}
+	})
 }
 
 // openExplorePeople shows the people's page, asking for the people unless
 // they loaded already.
 func (a *app) openExplorePeople() {
 	a.main.explore.open = exploreOpenPeople
+	a.changed()
 	a.loadPeopleIfNeeded()
 }
 
 // openExploreMemories shows the memories' page, asking for the memories
 // unless they loaded already.
 func (a *app) openExploreMemories() {
-	a.main.explore.open = exploreOpenMemories
-	a.main.explore.filtersOpen = false
+	ex := &a.main.explore
+	ex.open = exploreOpenMemories
+	ex.filtersOpen.Set(false)
+	a.changed()
 	a.loadExploreIfNeeded()
 }
 
 // closeExplorePage returns from a page the section opened to its own.
 func (a *app) closeExplorePage() {
-	a.main.explore.open = exploreHome
-	a.main.explore.filtersOpen = false
+	ex := &a.main.explore
+	ex.open = exploreHome
+	ex.filtersOpen.Set(false)
+	a.changed()
 }
 
 // explorePeoplePage shows every person the account knows, a round face and
 // name each, in a grid that builds the faces in view.
-func (a *app) explorePeoplePage(c *ui.Context) {
+func (a *app) explorePeoplePage() {
 	people := &a.main.people
-	switch {
-	case people.err != nil:
+	ui.Show(func() bool { a.rev.Get(); return people.err != nil }, func() {
 		title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.retryExplorePeople
 		if errors.Is(people.err, errSessionExpired) {
 			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
-		a.emptyState(c, errorIcon, title, people.err.Error(), action, fn)
-	case !people.loaded:
-		a.loadingState(c)
-	case len(people.people) == 0:
-		a.emptyState(c, personIcon, locales.ExplorePeopleEmpty(), "",
-			locales.CommonRefresh(), a.retryExplorePeople)
-	default:
-		ui.Column(c).Fill().
-			Padding(explorePad, explorePad, explorePad+12, explorePad).Children(func() {
-			ui.GridView(c, &a.main.explore.peopleGrid, len(people.people),
-				explorePagePersonW, explorePagePersonH, func(i int) {
-					a.explorePersonCell(c, people.people[i])
-				}).Grow(1).MinHeight(0)
+		a.emptyState(errorIcon, title, people.err.Error(), action, fn)
+	}, func() {
+		ui.Show(func() bool { a.rev.Get(); return !people.loaded }, func() {
+			a.loadingState()
+		}, func() {
+			ui.Show(func() bool { a.rev.Get(); return len(people.people) == 0 }, func() {
+				a.emptyState(personIcon, locales.ExplorePeopleEmpty(), "",
+					locales.CommonRefresh(), a.retryExplorePeople)
+			}, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(explorePad, explorePad, explorePad+12, explorePad)).Children(func() {
+					ui.GridView(func() []*person {
+						a.rev.Get()
+						return people.people
+					}, func(p *person) string { return p.ID }, func(p *person, _ ui.ListRow) {
+						a.explorePersonCell(p)
+					}).CellSize(explorePagePersonW, explorePagePersonH).Style(s.Grow(1), s.MinHeight(0))
+				})
+			})
 		})
-	}
+	})
 }
 
 // explorePersonCell shows one person of the people's page: their face, and
 // their name beneath it when they have one, in a cell of the grid. The text
 // keeps its line without a name, so the faces of the grid stay level.
-func (a *app) explorePersonCell(c *ui.Context, p *person) {
-	t := c.Theme()
-	ui.Column(c.Key("explore-all-person-" + p.ID)).Fill().Gap(8).
-		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		a.explorePersonFace(c, p, explorePagePersonFace)
-		ui.Text(c, p.Name).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
-			TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
+func (a *app) explorePersonCell(p *person) {
+	ui.Column().Key("explore-all-person-"+p.ID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+		a.explorePersonFace(p, explorePagePersonFace)
+		ui.Text(func() string {
+			a.rev.Get()
+			return p.Name
+		}).Style(s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Center), s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.
+			Text))
 	})
 }
 
@@ -633,73 +666,85 @@ func (a *app) explorePersonCell(c *ui.Context, p *person) {
 // a grid across the page. As the Immich web client groups them, the memories
 // the server has not shown yet come first under their own name, and the rest
 // under theirs; without an upcoming memory the page has no group names.
-func (a *app) exploreMemoriesPage(c *ui.Context) {
+func (a *app) exploreMemoriesPage() {
 	ex := &a.main.explore
-	switch {
-	case ex.err != nil:
+	ui.Show(func() bool { a.rev.Get(); return ex.err != nil }, func() {
 		title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.retryExploreMemories
 		if errors.Is(ex.err, errSessionExpired) {
 			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
-		a.emptyState(c, errorIcon, title, ex.err.Error(), action, fn)
-	case !ex.loaded:
-		a.loadingState(c)
-	case len(ex.memories) == 0:
-		a.emptyState(c, photosIcon, locales.ExploreMemoriesEmpty(), "",
-			locales.CommonRefresh(), a.retryExploreMemories)
-	default:
-		now := time.Now()
-		upcoming := 0
-		for _, m := range ex.memories {
-			if memoryUpcoming(m, now) {
-				upcoming++
-			}
-		}
-		ui.Column(c).Fill().Children(func() {
-			ui.Scroll(c.Key("explore-memories-page")).Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().
-					Padding(explorePad, explorePad, explorePad+12, explorePad).Children(func() {
-					ui.Grid(c).FillWidth().Columns(memoryPageCols).Gap(memoryCardGap).
-						Children(func() {
-							if upcoming > 0 {
-								a.memoryGroupTitle(c, "explore-memories-upcoming",
-									locales.MemoriesUpcoming())
-							}
-							for i, m := range ex.memories {
-								if upcoming > 0 && i == upcoming {
-									a.memoryGroupTitle(c, "explore-memories-current",
-										locales.MemoriesCurrent())
-								}
-								a.memoryTile(c, m)
-							}
-						})
+		a.emptyState(errorIcon, title, ex.err.Error(), action, fn)
+	}, func() {
+		ui.Show(func() bool { a.rev.Get(); return !ex.loaded }, func() {
+			a.loadingState()
+		}, func() {
+			ui.Show(func() bool { a.rev.Get(); return len(ex.memories) == 0 }, func() {
+				a.emptyState(photosIcon, locales.ExploreMemoriesEmpty(), "",
+					locales.CommonRefresh(), a.retryExploreMemories)
+			}, func() {
+				ui.DynamicOn(func() int {
+					a.rev.Get()
+					return ex.gen
+				}, func(int) {
+					a.exploreMemoriesGrid()
 				})
 			})
 		})
+	})
+}
+
+// exploreMemoriesGrid lays out the memories' page: its tiles across the
+// page, under the names of the groups the server orders them in.
+func (a *app) exploreMemoriesGrid() {
+	ex := &a.main.explore
+	now := time.Now()
+	upcoming := 0
+	for _, m := range ex.memories {
+		if memoryUpcoming(m, now) {
+			upcoming++
+		}
 	}
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.ScrollView().Key("explore-memories-page").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(explorePad, explorePad, explorePad+12, explorePad)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(memoryPageCols, s.Fr(1))), s.Gap(memoryCardGap)).
+					Children(func() {
+						if upcoming > 0 {
+							a.memoryGroupTitle("explore-memories-upcoming",
+								locales.MemoriesUpcoming())
+						}
+						for i, m := range ex.memories {
+							if upcoming > 0 && i == upcoming {
+								a.memoryGroupTitle("explore-memories-current",
+									locales.MemoriesCurrent())
+							}
+							a.memoryTile(m)
+						}
+					})
+			})
+		})
+	})
 }
 
 // exploreNote shows how a section of the page is loading, empty, or failed,
 // in the room it takes so that the section below does not move.
-func (a *app) exploreNote(c *ui.Context, icon *ui.SVG, title, detail, action string,
+func (a *app) exploreNote(icon *ui.SVG, title, detail, action string,
 	fn func(), minH float32, spinner bool) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().MinHeight(minH).Center().Gap(6).Padding(12).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MinHeight(minH), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Padding(12)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			switch {
 			case spinner:
-				ui.Spinner(c).Size(14, 14).Label(title)
+				ui.Spinner().Style(s.Width(14), s.Height(14)).Label(title)
 			case icon != nil:
-				ui.Icon(c, icon).Size(18, 18).TextColor(t.TextMuted)
+				ui.Icon(icon).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.TextMuted))
 			}
-			ui.Text(c, title).FontSize(12.5).TextColor(t.TextMuted)
+			ui.Text(title).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 		})
 		if detail != "" {
-			ui.Text(c, detail).FontSize(11.5).TextColor(t.TextMuted).
-				MaxWidth(420).TextAlign(ui.Center)
+			ui.Text(detail).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.MaxWidth(420), s.TextAlign(s.Center))
 		}
 		if action != "" && fn != nil {
-			ui.PrimaryButton(c, action).OnClick(fn)
+			ui.PrimaryButton(action).OnClick(fn)
 		}
 	})
 }

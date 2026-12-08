@@ -114,7 +114,16 @@ type album struct {
 	Cover string
 	Bm    *ui.Bitmap
 	// menuOpen tells that the album's context menu shows.
-	menuOpen bool
+	menuOpen *ui.Signal[bool]
+}
+
+// menu is the signal the album's context menu follows, made for an album
+// built without one.
+func (al *album) menu() *ui.Signal[bool] {
+	if al.menuOpen == nil {
+		al.menuOpen = ui.NewSignal(false)
+	}
+	return al.menuOpen
 }
 
 // person is someone the server's face recognition knows, and the thumbnail

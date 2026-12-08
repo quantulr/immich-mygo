@@ -57,20 +57,41 @@ type app struct {
 	// notice is what the view tells as a toast on its next build, as the
 	// outcome of work that finished after the user asked for it.
 	notice string
+	// rev is the app's state version: a handler or a load that changes what
+	// the window shows bumps it, and the bindings reading it run again. The
+	// view itself runs once, so what it shows follows signals, not builds.
+	rev *ui.Signal[uint64]
 }
 
-func (a *app) view(c *ui.Context) {
-	a.applyTheme(c)
-	if a.notice != "" {
-		c.Toast(a.notice)
-		a.notice = ""
+// changed tells the bindings that the app's state changed.
+func (a *app) changed() {
+	if a.rev != nil {
+		a.rev.Set(a.rev.Peek() + 1)
 	}
-	if a.login.stage == stageSignedIn {
-		a.mainView(c)
-	} else {
-		a.login.view(c, a)
+}
+
+func (a *app) view() {
+	if a.rev == nil {
+		a.rev = ui.NewSignal[uint64](0)
 	}
-	a.windowControls(c, a.win)
+	c := ui.Current()
+	a.applyTheme()
+	ui.Effect(func() {
+		a.rev.Get()
+		if a.notice != "" {
+			c.Toast(a.notice)
+			a.notice = ""
+		}
+	})
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.login.stage == stageSignedIn
+	}, func() {
+		a.mainView()
+	}, func() {
+		a.login.view(a)
+	})
+	a.windowControls(a.win)
 }
 
 // update applies a change of the state on the main thread, then redraws
@@ -80,9 +101,13 @@ func (a *app) update(fn func()) {
 	if a.win == nil {
 		// The tests run the view without a window.
 		fn()
+		a.changed()
 		return
 	}
-	a.win.Update(fn)
+	a.win.Update(func() {
+		fn()
+		a.changed()
+	})
 }
 
 func main() {

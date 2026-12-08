@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"immich-mygo/locales"
@@ -55,10 +56,13 @@ type viewer struct {
 	err error
 	// zoom is how much larger than fit the photo shows, pan how far its
 	// center is from the stage's, in DIPs. panning tells that the press
-	// under way began on the photo, and pans it wherever the pointer goes.
+	// under way began on the photo, and pans it wherever the pointer goes;
+	// panLastX and panLastY are where the pointer was at its last move.
 	zoom       float32
 	panX, panY float32
 	panning    bool
+	panLastX   float32
+	panLastY   float32
 	// attempt numbers the loads, so that one that finishes after the page
 	// moved to another asset is dropped.
 	attempt int
@@ -111,6 +115,7 @@ func (a *app) openPhoto(f *feed, day, index int) {
 	}
 	a.main.viewer = &viewer{focusStage: true, showDetails: a.preferences.DetailsOpen}
 	a.showViewerPhoto(f, d.key, d.photos[index].ID)
+	a.changed()
 }
 
 // showViewerPhoto shows the asset id of the timeline, loading its larger
@@ -182,6 +187,7 @@ func (a *app) showViewerPhoto(f *feed, dayKey, id string) {
 		return
 	}
 	a.loadViewerPreview(v, attempt, base, token, id)
+	a.changed()
 }
 
 // errNoThumbhash tells that Immich has no thumbhash of the asset, as for
@@ -239,6 +245,7 @@ func (a *app) closeViewer() {
 		// which the page kept from loading while it showed.
 		a.reloadShown()
 	}
+	a.changed()
 }
 
 // stopGIF stops the animation the image page plays, if one plays.
@@ -264,6 +271,7 @@ func (a *app) toggleDetails() {
 	if v.showDetails && v.details == nil && v.detailsErr == nil {
 		a.loadDetails(v)
 	}
+	a.changed()
 }
 
 // toggleFavorite marks the asset shown as a favorite, or takes the mark
@@ -274,6 +282,7 @@ func (a *app) toggleFavorite(v *viewer) {
 	}
 	id, favorite := v.id, !v.favorite
 	v.favoriteBusy = true
+	a.changed()
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectFavoriteEcho([]string{id}, favorite)
 	go func() {
@@ -482,212 +491,378 @@ func (v *viewer) photo() *photo {
 	return nil
 }
 
+// viewerStage is what the image page's stage shows: the video's error or
+// player, an animated image, an image's error, a photo or its thumbnail, or
+// the loading state.
+type viewerStage uint8
+
+const (
+	viewerStageLoading viewerStage = iota
+	viewerStageVideoError
+	viewerStageVideo
+	viewerStageGIF
+	viewerStageImageError
+	viewerStagePhoto
+)
+
+// viewerStageKey tells what the stage shows apart from what it showed: the
+// pictures and players change under the page as the loads come.
+type viewerStageKey struct {
+	kind  viewerStage
+	bm    *ui.Bitmap
+	gif   *ui.VideoPlayer
+	video *ui.VideoPlayer
+	live  bool
+	msg   string
+}
+
 // photoPage is the card's body on the image page: the photo large on a dark
 // stage, with the arrows beside it. The keyboard's left and right arrows
 // walk the timeline, Escape returns to it, and +, - and 0 zoom. The wheel
 // and a pinch zoom about the pointer, a double click toggles between fit
 // and twice it, and dragging a zoomed photo pans it.
-func (a *app) photoPage(c *ui.Context, v *viewer) {
-	p := v.photo()
-	isVideo := p != nil && p.Video
+func (a *app) photoPage(v *viewer) {
+	// The page stays as the viewer walks the timeline: what it shows is read
+	// where it is used, from the asset the viewer is on now.
+	isVideo := func() bool {
+		p := v.photo()
+		return p != nil && p.Video
+	}
 	// animated tells an animated image, which plays in a video player: the
 	// stage gives it no zoom, nor the wheel, any more than a video's.
-	animated := !isVideo && p != nil && p.Duration > 0
+	animated := func() bool {
+		p := v.photo()
+		return p != nil && !p.Video && p.Duration > 0
+	}
 	// bm is what the stage shows: the larger image once it loads, or the
 	// thumbnail standing in for it, so that the photo flies in from its
 	// tile at once, not when the larger image comes.
-	bm := v.bm
-	if bm == nil && p != nil && !isVideo {
-		bm = p.Bm
+	bm := func() *ui.Bitmap {
+		if v.bm != nil {
+			return v.bm
+		}
+		if p := v.photo(); p != nil && !p.Video {
+			return p.Bm
+		}
+		return nil
 	}
-	stage := ui.Box(c).Fill().Background(ui.Hex("#0e0f13")).Clip().
+	stage := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#0e0f13")), style.Overflow(style.Clip)).
 		Focusable().FocusRing(false)
 	if v.focusStage {
-		stage.Focus()
+		stage.AutoFocus()
 		v.focusStage = false
 	}
-	// The stage's box, from the frame it last showed in: what the zoom
-	// lays the photo out in.
-	bounds := stage.Bounds()
+	c := ui.Current()
+	stageSize := stage.Size()
+	hover := ui.NewSignal(false)
+	stage.OnHover(func(in bool) { hover.Set(in) })
 	// The details panel stands over the stage's right side, clear of its
 	// edges; what it covers does not zoom. It slides in and out, and the
 	// photo makes room as it goes.
-	panelTarget := float32(0)
-	if v.showDetails {
-		panelTarget = detailsW + detailsMargin
-	}
-	panel := stage.Animate("details-panel", panelTarget, detailsSlide)
-	// The photo lays out left of the panel while it is out.
-	photoStage := bounds
-	photoStage.W = max(bounds.W-panel, 0)
-	overPanel := func() bool {
-		if panel == 0 {
-			return false
+	panel := ui.AnimateTo(func() float32 {
+		a.rev.Get()
+		if v.showDetails {
+			return detailsW + detailsMargin
 		}
-		px, _, ok := stage.PointerPosition()
-		return ok && px >= bounds.W-panel
+		return 0
+	}, ui.Animation{Duration: detailsSlide, Ease: ui.EaseInOut})
+	stageRect := func() ui.Rect {
+		sz := stageSize.Get()
+		return ui.Rect{W: sz.Width, H: sz.Height}
+	}
+	photoRect := func() ui.Rect {
+		r := stageRect()
+		r.W = max(r.W-panel.Get(), 0)
+		return r
+	}
+	overPanel := func(x float32) bool {
+		pw := panel.Get()
+		return pw != 0 && x >= stageRect().W-pw
 	}
 	// livePlaying tells that a live photo's motion shows, as its still is
 	// held.
-	livePlaying := !isVideo && v.liveOn && v.bm != nil && a.video.player != nil
-	stage.HandleInput(func(ev ui.InputEvent) bool {
-		v := a.main.viewer
-		// A video is the player's, which sizes it to the stage: the wheel and
-		// a pinch leave it at fit, as they leave a live photo's motion.
-		if v == nil || v.bm == nil || isVideo || livePlaying || ev.X >= bounds.W-panel {
+	livePlaying := func() bool {
+		p := v.photo()
+		return p != nil && !p.Video && v.liveOn && v.bm != nil && a.video.player != nil
+	}
+	// A video is the player's, which sizes it to the stage: the wheel and
+	// a pinch leave it at fit, as they leave a live photo's motion.
+	stage.OnScroll(func(ev ui.ScrollEvent) bool {
+		if v.bm == nil || isVideo() || livePlaying() || ev.DY == 0 || ev.Momentum || overPanel(ev.X) {
 			return false
 		}
-		switch ev.Kind {
-		case ui.InputScroll:
-			if ev.DY == 0 || ev.Momentum {
-				// Fingers off the touchpad: the glide is no zooming.
-				return false
-			}
-			// A notch, or a touchpad's scroll, a little either way.
-			factor := float32(math.Exp(-float64(ev.DY) * 0.002))
-			a.zoomViewer(v.zoomFactor()*factor, ev.X, ev.Y, photoStage)
-			return true
-		case ui.InputZoom:
-			a.zoomViewer(v.zoomFactor()*ev.Scale, ev.X, ev.Y, photoStage)
-			return true
+		// A notch, or a touchpad's scroll, a little either way.
+		factor := float32(math.Exp(-float64(ev.DY) * 0.002))
+		a.zoomViewer(v.zoomFactor()*factor, ev.X, ev.Y, photoRect())
+		return true
+	})
+	stage.OnPinch(func(pn ui.Pinch) {
+		if v.bm == nil || isVideo() || livePlaying() || overPanel(pn.X) {
+			return
 		}
-		return false
+		a.zoomViewer(v.zoomFactor()*pn.Scale, pn.X, pn.Y, photoRect())
 	})
 	// A drag over the photo moves the zoomed one under the pointer. One
 	// that began on the photo keeps panning wherever the pointer goes, the
 	// details panel's room and the window's edge included; one that began
-	// on the panel leaves the photo alone.
-	dx, dy, dragging := stage.Dragged()
-	if stage.PressedInside() {
-		v.panning = !overPanel()
+	// on the panel leaves the photo alone. A press held on a live photo's
+	// still plays its motion, as iOS does.
+	var liveTimer func()
+	cancelLive := func() {
+		if liveTimer != nil {
+			liveTimer()
+			liveTimer = nil
+		}
+		v.liveAt = time.Time{}
 	}
-	if !dragging {
-		v.panning = false
-	}
-	if !isVideo && dragging && v.zoomFactor() > 1 && v.panning {
-		v.panX += dx
-		v.panY += dy
-	}
-	stage.Children(func() {
-		switch {
-		case isVideo && a.video.err != nil:
-			ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
-				a.viewerVideoError(c, a.video.err)
-			})
-		case isVideo && a.video.player != nil:
-			a.viewerVideo(c, v, photoStage, panel)
-		case v.gif != nil:
-			a.viewerGIF(c, v, photoStage, panel)
-		case v.err != nil:
-			// The load states center in the photo's room, not the panel's.
-			ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
-				a.viewerError(c, v)
-			})
-		case bm != nil:
-			lay := v.layout(photoStage, bm)
-			switch {
-			case livePlaying:
-				a.viewerLiveVideo(c, v, lay)
-			case lay.w > 0:
-				img := ui.Image(c, bm).Absolute().Left(lay.x).Top(lay.y).
-					Width(lay.w).Height(lay.h).Fit(ui.Cover)
-				if !isVideo && v.zoomFactor() == 1 && !livePlaying {
-					img.Transition(photoFlight(v.id))
+	stage.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			v.panning = !overPanel(ev.X)
+			v.panLastX, v.panLastY = ev.X, ev.Y
+			if !isVideo() && !animated() && !overPanel(ev.X) && ev.Clicks == 2 {
+				// A double click on the photo zooms to twice the fit, and
+				// back to it.
+				if v.zoomFactor() > 1 {
+					a.resetViewerZoom()
+				} else {
+					a.zoomViewer(2, ev.X, ev.Y, photoRect())
 				}
+				return
+			}
+			if p := v.photo(); !isVideo() && p != nil && p.LiveVideo != "" && v.bm != nil {
+				lay := v.layout(photoRect(), v.bm)
+				if lay.w > 0 && ev.X >= lay.x && ev.X < lay.x+lay.w &&
+					ev.Y >= lay.y && ev.Y < lay.y+lay.h {
+					v.liveAt = c.Now()
+					v.liveX, v.liveY = ev.X, ev.Y
+					id := p.LiveVideo
+					liveTimer = c.After(livePressDelay, func() {
+						liveTimer = nil
+						if v.liveAt.IsZero() {
+							return
+						}
+						dx, dy := v.panLastX-v.liveX, v.panLastY-v.liveY
+						if dx > livePressSlop || dx < -livePressSlop ||
+							dy > livePressSlop || dy < -livePressSlop {
+							v.liveAt = time.Time{}
+							return
+						}
+						v.liveAt = time.Time{}
+						a.playLivePhoto(id)
+					})
+				}
+			}
+		case ui.PointerMove:
+			dx, dy := ev.X-v.panLastX, ev.Y-v.panLastY
+			v.panLastX, v.panLastY = ev.X, ev.Y
+			if !v.liveAt.IsZero() {
+				// A press that wanders is a drag, which pans the zoomed
+				// still instead.
+				if dx > livePressSlop || dx < -livePressSlop ||
+					dy > livePressSlop || dy < -livePressSlop {
+					cancelLive()
+				}
+			}
+			// The moves of a press tell the button pressing: the primary's
+			// alone pans.
+			if ev.Button == 0 && v.panning && !isVideo() && !livePlaying() && v.zoomFactor() > 1 {
+				v.panX += dx
+				v.panY += dy
+				a.changed()
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			v.panning = false
+			cancelLive()
+			if v.liveOn {
+				a.stopVideo()
+				v.liveOn = false
+				a.changed()
+			}
+		}
+	})
+	// The keyboard's arrows walk the timeline, Escape returns to it, and
+	// +, - and 0 zoom.
+	stage.OnKey(func(k ui.KeyEvent) bool {
+		switch k.Key {
+		case ui.KeyLeft:
+			a.viewerMove(-1)
+			return true
+		case ui.KeyRight:
+			a.viewerMove(1)
+			return true
+		case ui.KeyEscape:
+			a.closeViewer()
+			return true
+		case ui.KeyEqual:
+			if !isVideo() && !animated() && (k.Mods == 0 || k.Mods == ui.Shift) {
+				r := photoRect()
+				a.zoomViewer(v.zoomFactor()*zoomStep, r.W/2, r.H/2, r)
+				return true
+			}
+		case ui.KeyMinus:
+			if !isVideo() && !animated() && k.Mods == 0 {
+				r := photoRect()
+				a.zoomViewer(v.zoomFactor()/zoomStep, r.W/2, r.H/2, r)
+				return true
+			}
+		case ui.Key0:
+			if !isVideo() && !animated() && k.Mods == 0 {
+				a.resetViewerZoom()
+				return true
+			}
+		case ui.KeySpace:
+			if isVideo() && k.Mods == 0 {
+				a.toggleVideoPlayback()
+				return true
+			}
+		}
+		return false
+	})
+	stage.Style(style.Cursor(func() style.CursorShape {
+		a.rev.Get()
+		if isVideo() || v.bm == nil || livePlaying() {
+			return style.CursorDefault
+		}
+		if v.zoomFactor() > 1 {
+			if v.panning {
+				return style.CursorGrabbing
+			}
+			return style.CursorGrab
+		}
+		return style.CursorDefault
+	}))
+	stage.Children(func() {
+		ui.DynamicOn(func() viewerStageKey {
+			a.rev.Get()
+			k := viewerStageKey{bm: bm(), gif: v.gif, video: a.video.player, live: livePlaying()}
+			vid := isVideo()
+			switch {
+			case vid && a.video.err != nil:
+				k.kind, k.msg = viewerStageVideoError, a.video.err.Error()
+			case vid && a.video.player != nil:
+				k.kind = viewerStageVideo
+			case v.gif != nil:
+				k.kind = viewerStageGIF
+			case v.err != nil:
+				k.kind, k.msg = viewerStageImageError, v.err.Error()
+			case k.bm != nil:
+				k.kind = viewerStagePhoto
+			}
+			return k
+		}, func(k viewerStageKey) {
+			switch k.kind {
+			case viewerStageVideoError:
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+					return style.Padding(0, panel.Get(), 0, 0)
+				})).Children(func() {
+					a.viewerVideoError(a.video.err)
+				})
+			case viewerStageVideo:
+				a.viewerVideo(v, func() float32 { return panel.Get() }, stageSize)
+			case viewerStageGIF:
+				a.viewerGIF(v, stageSize, func() float32 { return panel.Get() })
+			case viewerStageImageError:
+				// The load states center in the photo's room, not the panel's.
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+					return style.Padding(0, panel.Get(), 0, 0)
+				})).Children(func() {
+					a.viewerError(v)
+				})
+			case viewerStagePhoto:
+				a.viewerPhoto(v, k.bm, photoRect, k.live)
 			default:
-				// The first frame, before the stage's box is known.
-				ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-					img := ui.Image(c, bm).Fill().Fit(ui.Contain)
-					if !isVideo && !livePlaying {
-						img.Transition(photoFlight(v.id))
-					}
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+					return style.Padding(0, panel.Get(), 0, 0)
+				}), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+					ui.Spinner().Label(locales.LoadingImage()).Style(style.TextColor(style.RGBA(255, 255, 255, 0.6)))
+					ui.Text(locales.LoadingImageEllipsis()).Style(style.FontSize(12), style.TextColor(style.RGBA(255, 255, 255, 0.6)))
 				})
 			}
-			if isVideo {
-				a.viewerVideoMark(c, p.Duration)
-			} else {
-				if p.Live && !livePlaying {
-					a.viewerLiveMark(c)
-				}
-				if !livePlaying && (lay.maxX > 0 || lay.maxY > 0) {
-					if dragging && v.panning {
-						stage.Cursor(ui.CursorGrabbing)
-					} else {
-						stage.Cursor(ui.CursorGrab)
-					}
-				}
-			}
-		default:
-			ui.Column(c).Fill().Padding(0, panel, 0, 0).Center().Gap(10).Children(func() {
-				ui.Spinner(c).Label(locales.LoadingImage()).TextColor(ui.RGBA(255, 255, 255, 0.6))
-				ui.Text(c, locales.LoadingImageEllipsis()).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6))
-			})
-		}
+		})
 		// The arrows keep to the stage's sides, clear of what it centers.
 		// They come fully out as the pointer comes over the stage, the
 		// details panel and the photo counting, and rest faint enough to
 		// leave the photo alone, as Photos' do.
-		visible := float32(0.35)
-		if stage.Hovered() {
-			visible = 1
-		}
-		prev := ui.Column(c.Key("viewer-prev-zone")).Absolute().Left(0).Top(0).
-			Bottom(0).Width(72).Center()
-		prev.AnimatePose(ui.Pose{Fade: 1 - visible}, arrowFadeMotion)
+		prev := ui.Column().Key("viewer-prev-zone").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(72), style.Align(style.Center), style.Justify(style.Center),
+			style.Opacity(func() float32 {
+				if hover.Get() {
+					return 1
+				}
+				return 0.35
+			}),
+			ui.Animate(&ui.Transition{Animation: arrowFadeMotion, Opacity: true}))
 		prev.Children(func() {
-			a.viewerArrow(c, -1, backIcon)
+			a.viewerArrow(-1, backIcon)
 		})
-		next := ui.Column(c.Key("viewer-next-zone")).Absolute().Right(panel).Top(0).
-			Bottom(0).Width(72).Center()
-		next.AnimatePose(ui.Pose{Fade: 1 - visible}, arrowFadeMotion)
+		next := ui.Column().Key("viewer-next-zone").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Width(72), style.Align(style.Center), style.Justify(style.Center),
+			style.Dynamic(func() style.Attr {
+				return style.Right(panel.Get())
+			}),
+			style.Opacity(func() float32 {
+				if hover.Get() {
+					return 1
+				}
+				return 0.35
+			}),
+			ui.Animate(&ui.Transition{Animation: arrowFadeMotion, Opacity: true}))
 		next.Children(func() {
-			a.viewerArrow(c, 1, forwardIcon)
+			a.viewerArrow(1, forwardIcon)
 		})
-		if v.bm != nil && !isVideo && !livePlaying {
-			a.viewerZoomBar(c, v, photoStage, 16+panel)
-		}
-		if v.showDetails {
-			a.viewerDetails(c, v)
-		}
+		ui.Show(func() bool {
+			a.rev.Get()
+			return v.bm != nil && !isVideo() && !livePlaying()
+		}, func() {
+			a.viewerZoomBar(v, photoRect, func() float32 { return 16 + panel.Get() })
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return v.showDetails
+		}, func() {
+			ui.DynamicOn(func() bool {
+				return ui.Current().Theme().Dark
+			}, func(dark bool) {
+				a.viewerDetails(v, dark)
+			})
+		})
 	})
-	// A press held on a live photo's still plays its motion, as iOS does.
-	if !isVideo && p != nil && p.LiveVideo != "" && v.bm != nil {
-		a.holdLivePhoto(c, v, p, stage, photoStage)
-	}
-	// A double click on the photo zooms to twice the fit, and back to it.
-	// The buttons keep theirs, which step the zoom instead, and a click on
-	// the details panel is the panel's alone.
-	if !isVideo && !animated && !overPanel() && stage.DoubleClicked() {
-		if px, py, ok := stage.PointerPosition(); ok {
-			if v.zoomFactor() > 1 {
-				a.resetViewerZoom()
-			} else {
-				a.zoomViewer(2, px, py, photoStage)
-			}
+}
+
+// viewerPhoto shows the photo or its thumbnail on the stage: the larger
+// image once it loads, laid out at its zoom and pan, or the still of a live
+// photo while its motion plays.
+func (a *app) viewerPhoto(v *viewer, bm *ui.Bitmap, stage func() ui.Rect, live bool) {
+	p := v.photo()
+	lay := func() viewerLayout { return v.layout(stage(), bm) }
+	ui.Show(func() bool {
+		return lay().w > 0
+	}, func() {
+		if live {
+			a.viewerLiveVideo(v, lay)
+		} else {
+			ui.Image(bm).Fit(ui.Cover).Style(style.Position(style.Absolute),
+				style.Dynamic(func() style.Attr {
+					a.rev.Get()
+					l := lay()
+					return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
+				}),
+				ui.Animate(photoFlight(v.id)))
 		}
-	}
-	if stage.Shortcut(0, ui.KeyLeft) {
-		a.viewerMove(-1)
-	}
-	if stage.Shortcut(0, ui.KeyRight) {
-		a.viewerMove(1)
-	}
-	if !isVideo && !animated {
-		if stage.Shortcut(0, ui.KeyEqual) || stage.Shortcut(ui.Shift, ui.KeyEqual) {
-			a.zoomViewer(v.zoomFactor()*zoomStep, photoStage.W/2, photoStage.H/2, photoStage)
+	}, func() {
+		// The first frame, before the stage's box is known.
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
+			ui.Image(bm).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id)))
+		})
+	})
+	if p != nil && p.Video {
+		a.viewerVideoMark(p.Duration)
+	} else if p != nil {
+		if p.Live && !live {
+			a.viewerLiveMark()
 		}
-		if stage.Shortcut(0, ui.KeyMinus) {
-			a.zoomViewer(v.zoomFactor()/zoomStep, photoStage.W/2, photoStage.H/2, photoStage)
-		}
-		if stage.Shortcut(0, ui.Key0) {
-			a.resetViewerZoom()
-		}
-	}
-	if isVideo && stage.Shortcut(0, ui.KeySpace) {
-		a.toggleVideoPlayback()
-	}
-	if stage.Shortcut(0, ui.KeyEscape) {
-		a.closeViewer()
 	}
 }
 
@@ -707,123 +882,186 @@ func (a *app) toggleVideoPlayback() {
 // viewerVideo shows the video of the asset on the stage: the system's
 // player in the photo's room, the still until its first picture comes, and
 // the controls at the bottom once it plays.
-func (a *app) viewerVideo(c *ui.Context, v *viewer, stage ui.Rect, panel float32) {
+func (a *app) viewerVideo(v *viewer, panel func() float32, stageSize ui.Reader[ui.Size]) {
 	p := a.video.player
-	ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
-		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-			ui.Video(c, p).Fill().Fit(ui.Contain).Label(locales.CommonVideo())
-			switch {
-			case p.Err() != nil:
-				a.viewerVideoError(c, p.Err())
-			case !p.Ready():
-				// The still stands in for the picture until the first comes.
-				if v.bm != nil {
-					ui.Image(c, v.bm).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-						Fit(ui.Contain)
+	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+		return style.Padding(0, panel(), 0, 0)
+	})).Children(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
+			ui.Video(p).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(locales.CommonVideo())
+			ui.DynamicOn(p.Err, func(err error) {
+				if err != nil {
+					a.viewerVideoError(err)
 				}
-				a.viewerVideoWaiting(c)
-			case p.Buffering():
-				a.viewerVideoWaiting(c)
-			}
+			})
+			ui.Show(func() bool { return p.Err() == nil && !p.Ready() }, func() {
+				// The still stands in for the picture until the first comes.
+				ui.Show(func() bool {
+					a.rev.Get()
+					return v.bm != nil
+				}, func() {
+					ui.Image(v.bm).
+						Fit(ui.Contain).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0))
+
+				})
+				a.viewerVideoWaiting()
+			})
+			ui.Show(func() bool { return p.Err() == nil && p.Ready() && p.Buffering() }, func() {
+				a.viewerVideoWaiting()
+			})
 		})
 	})
-	if p.Err() == nil && p.Ready() {
-		a.viewerVideoControls(c, p, stage)
-	}
+	ui.Show(func() bool { return p.Err() == nil && p.Ready() }, func() {
+		a.viewerVideoControls(p, stageSize)
+	})
 }
 
 // viewerGIF shows an animated image on the stage, at the box its still
 // would take in the room the details panel leaves: the player taking over
 // from the still then moves nothing. It shares the photo's transition with
 // its thumbnail, so that closing the page flies it back as a still does.
-func (a *app) viewerGIF(c *ui.Context, v *viewer, stage ui.Rect, panel float32) {
-	w, h := v.gif.Size()
-	lay := v.layoutSize(stage, w, h)
-	ui.Box(c).Fill().Padding(0, panel, 0, 0).Children(func() {
-		if lay.w > 0 {
-			ui.Video(c, v.gif).Absolute().Left(lay.x).Top(lay.y).
-				Width(lay.w).Height(lay.h).Fit(ui.Contain).
-				Label(locales.Gif()).Transition(photoFlight(v.id))
-			return
-		}
-		// The first frame, before the stage's box is known.
-		ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-			ui.Video(c, v.gif).Fill().Fit(ui.Contain).Label(locales.Gif()).
-				Transition(photoFlight(v.id))
+func (a *app) viewerGIF(v *viewer, stageSize ui.Reader[ui.Size], panel func() float32) {
+	lay := func() viewerLayout {
+		sz := stageSize.Get()
+		w, h := v.gif.Size()
+		return v.layoutSize(ui.Rect{W: max(sz.Width-panel(), 0), H: sz.Height}, w, h)
+	}
+	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+		return style.Padding(0, panel(), 0, 0)
+	})).Children(func() {
+		ui.DynamicOn(func() bool {
+			return lay().w > 0
+		}, func(known bool) {
+			if known {
+				ui.Video(v.gif).
+					Fit(ui.Contain).Style(style.Position(style.Absolute),
+					style.Dynamic(func() style.Attr {
+						l := lay()
+						return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
+					}),
+					ui.Animate(photoFlight(v.id))).
+					Label(locales.Gif())
+				return
+			}
+			// The first frame, before the stage's box is known.
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
+				ui.Video(v.gif).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id))).
+					Label(locales.Gif())
+			})
 		})
 	})
 }
 
 // viewerVideoWaiting says that the video is on its way, over its still.
-func (a *app) viewerVideoWaiting(c *ui.Context) {
-	ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
-		ui.Spinner(c).Label(locales.LoadingVideo()).TextColor(ui.RGBA(255, 255, 255, 0.6))
-		ui.Text(c, locales.LoadingVideoEllipsis()).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6))
+func (a *app) viewerVideoWaiting() {
+	ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+		ui.Spinner().Label(locales.LoadingVideo()).Style(style.TextColor(style.RGBA(255, 255, 255, 0.6)))
+		ui.Text(locales.LoadingVideoEllipsis()).Style(style.FontSize(12), style.TextColor(style.RGBA(255, 255, 255, 0.6)))
 	})
 }
 
 // viewerVideoError tells why the video did not play, and offers to try
 // again.
-func (a *app) viewerVideoError(c *ui.Context, err error) {
-	ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(8).Padding(24).
+func (a *app) viewerVideoError(err error) {
+	ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).
 		Children(func() {
-			ui.Box(c).Size(48, 48).Radius(12).Background(ui.RGBA(255, 255, 255, 0.08)).Center().
+			ui.Box().Style(style.Width(48), style.Height(48), style.Radius(12), style.Background(style.RGBA(255, 255, 255, 0.08)), style.Align(style.Center), style.Justify(style.Center)).
 				Children(func() {
-					ui.Icon(c, playIcon).Size(22, 22).TextColor(ui.RGBA(255, 255, 255, 0.55))
+					ui.Icon(playIcon).Style(style.Width(22), style.Height(22), style.TextColor(style.RGBA(255, 255, 255, 0.55)))
 				})
-			ui.Text(c, locales.VideoPlaybackFailed()).FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
-			ui.Text(c, err.Error()).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.55)).
-				MaxWidth(420).TextAlign(ui.Center)
-			ui.Box(c).Height(4)
-			ui.PrimaryButton(c, locales.CommonRetry()).OnClick(a.retryVideo)
+			ui.Text(locales.VideoPlaybackFailed()).Style(style.FontSize(17), style.FontWeight(600), style.TextColor(style.Hex("#ffffff")))
+			ui.Text(err.Error()).Style(style.FontSize(12.5), style.TextColor(style.RGBA(255, 255, 255, 0.55)), style.MaxWidth(420), style.TextAlign(style.Center))
+			ui.Box().Style(style.Height(4))
+			ui.PrimaryButton(locales.CommonRetry()).OnClick(a.retryVideo)
 		})
 }
 
 // viewerVideoControls is the video's bar at the stage's bottom: play or
 // pause, where it plays and how long it runs, a seek slider, and mute.
-func (a *app) viewerVideoControls(c *ui.Context, p *ui.VideoPlayer, stage ui.Rect) {
-	pos, dur := p.Position(), p.Duration()
-	w := min(max(stage.W-2*72, 260), 560)
-	w = min(w, stage.W)
-	ui.Row(c).Absolute().Left((stage.W-w)/2).Bottom(16).Width(w).Height(36).
-		Padding(0, 8).Gap(10).Radius(18).Background(ui.RGBA(0, 0, 0, 0.55)).
-		AlignItems(ui.Center).Children(func() {
-		icon, label := pauseIcon, locales.Pause()
-		if !p.Playing() {
-			icon, label = playIcon, locales.Play()
+func (a *app) viewerVideoControls(p *ui.VideoPlayer, stageSize ui.Reader[ui.Size]) {
+	barWidth := func() float32 {
+		sz := stageSize.Get()
+		w := min(max(sz.Width-2*72, 260), 560)
+		return min(w, sz.Width)
+	}
+	ui.Row().Style(style.Position(style.Absolute), style.Bottom(16), style.Height(36), style.Padding(0, 8), style.Gap(10), style.Radius(18), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			return style.Of(style.Left((stageSize.Get().Width-barWidth())/2), style.Width(barWidth()))
+		})).Children(func() {
+		a.viewerVideoButton(func() *ui.SVG {
+			if p.IsPlaying() {
+				return pauseIcon
+			}
+			return playIcon
+		}, func() string {
+			if p.IsPlaying() {
+				return locales.Pause()
+			}
+			return locales.Play()
+		}, a.toggleVideoPlayback)
+		ui.Show(func() bool { return barWidth() >= 300 }, func() {
+			ui.Text(func() string {
+				pos, dur := p.Position(), p.Duration()
+				return durationLabel(int(pos/time.Millisecond)) + " / " +
+					durationLabel(int(dur/time.Millisecond))
+			}).Style(style.FontSize(11.5), style.TextColor(style.RGBA(255, 255, 255, 0.8)), style.FontFeatures("tnum"))
+		})
+		// The slider runs over the video's length as a fraction of it, so
+		// that its range stays the same as the length becomes known; the
+		// fraction follows the player's position until the user drags it.
+		fraction := func() float64 {
+			dur := p.Duration().Seconds()
+			if dur <= 0 {
+				return 0
+			}
+			return min(max(p.Position().Seconds()/dur, 0), 1)
 		}
-		a.viewerVideoButton(c, icon, label, a.toggleVideoPlayback)
-		if w >= 300 {
-			ui.Text(c, durationLabel(int(pos/time.Millisecond))+" / "+
-				durationLabel(int(dur/time.Millisecond))).FontSize(11.5).
-				TextColor(ui.RGBA(255, 255, 255, 0.8)).FontFeatures("tnum")
-		}
-		sec := pos.Seconds()
-		if ui.Slider(c.Key("video-seek"), &sec, 0, max(dur.Seconds(), 0.001)).
-			Grow(1).MinWidth(0).Label(locales.PlaybackPosition()).Changed() {
-			p.Seek(time.Duration(sec * float64(time.Second)))
-		}
-		icon, label = soundIcon, locales.Mute()
-		if p.Muted() {
-			icon, label = mutedIcon, locales.Unmute()
-		}
-		a.viewerVideoButton(c, icon, label, a.toggleVideoMuted)
+		seek := ui.NewSignal(fraction())
+		dragging := false
+		sl := ui.Slider(seek, 0, 1).Key("video-seek").
+			Style(style.Grow(1), style.MinWidth(0)).Label(locales.PlaybackPosition())
+		sl.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				dragging = true
+			case ui.PointerRelease, ui.PointerCancel:
+				dragging = false
+			}
+		})
+		sl.OnChange(func() {
+			p.Seek(time.Duration(seek.Peek() * p.Duration().Seconds() * float64(time.Second)))
+		})
+		ui.Watch(func() float64 { return p.Position().Seconds() }, func(_, _ float64) {
+			if !dragging {
+				seek.Set(fraction())
+			}
+		})
+		a.viewerVideoButton(func() *ui.SVG {
+			a.rev.Get()
+			if p.Muted() {
+				return mutedIcon
+			}
+			return soundIcon
+		}, func() string {
+			a.rev.Get()
+			if p.Muted() {
+				return locales.Unmute()
+			}
+			return locales.Mute()
+		}, a.toggleVideoMuted)
 	})
 }
 
 // viewerVideoButton is one of the video's round buttons.
-func (a *app) viewerVideoButton(c *ui.Context, icon *ui.SVG, label string, fn func()) {
-	b := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Label(label).Tooltip(label).
+func (a *app) viewerVideoButton(icon func() *ui.SVG, label func() string, fn func()) {
+	b := ui.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.RGBA(255, 255, 255, 0.14))),
+		style.Pressed(style.Background(style.RGBA(255, 255, 255, 0.22)))).Label(label).Tooltip(label).
 		KeepFocus()
-	if b.Pressed() {
-		b.Background(ui.RGBA(255, 255, 255, 0.22))
-	} else if b.Hovered() {
-		b.Background(ui.RGBA(255, 255, 255, 0.14))
-	}
-	b.Children(func() { ui.Icon(c, icon).Size(14, 14).TextColor(ui.RGBA(255, 255, 255, 0.92)) })
-	if b.Clicked() {
-		fn()
-	}
+	b.Children(func() {
+		ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(style.RGBA(255, 255, 255, 0.92)))
+	})
+	b.OnClick(fn)
 }
 
 // viewerLayout is where the photo draws on the stage, and how far it may
@@ -889,103 +1127,119 @@ func (a *app) zoomViewer(z, px, py float32, stage ui.Rect) {
 	v.panY += (cy - v.panY) * (1 - z/z0)
 	v.zoom = z
 	v.layout(stage, v.bm)
+	a.changed()
 }
 
 // resetViewerZoom shows the photo at fit again.
 func (a *app) resetViewerZoom() {
 	if v := a.main.viewer; v != nil {
 		v.zoom, v.panX, v.panY = 1, 0, 0
+		a.changed()
 	}
 }
 
 // viewerZoomBar is the zoom's controls at the stage's bottom right: out,
 // the percentage that goes back to fit, and in.
-func (a *app) viewerZoomBar(c *ui.Context, v *viewer, stage ui.Rect, right float32) {
-	z := v.zoomFactor()
-	ui.Row(c).Absolute().Right(right).Bottom(16).Height(30).Padding(0, 4).Gap(2).
-		Radius(15).Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Children(func() {
-		a.viewerZoomButton(c, minusIcon, locales.ZoomOut(), z > 1, func() {
-			a.zoomViewer(z/zoomStep, stage.W/2, stage.H/2, stage)
+func (a *app) viewerZoomBar(v *viewer, stage func() ui.Rect, right func() float32) {
+	ui.Row().Style(style.Position(style.Absolute), style.Bottom(16), style.Height(30), style.Padding(0, 4), style.Gap(2), style.Radius(15), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			return style.Right(right())
+		})).Children(func() {
+		a.viewerZoomButton(minusIcon, locales.ZoomOut(), func() bool {
+			return v.zoomFactor() > 1
+		}, func() {
+			r := stage()
+			a.zoomViewer(v.zoomFactor()/zoomStep, r.W/2, r.H/2, r)
 		})
-		pct := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(6).Center().
+		pct := ui.ButtonBase().Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+			style.Hover(style.Background(style.RGBA(255, 255, 255, 0.14))),
+			style.Pressed(style.Background(style.RGBA(255, 255, 255, 0.22)))).
 			Label(locales.ZoomFit()).Tooltip(locales.ZoomFit()).KeepFocus()
-		fg := ui.RGBA(255, 255, 255, 0.92)
-		if z <= 1 {
-			fg = ui.RGBA(255, 255, 255, 0.55)
-		} else if pct.Pressed() {
-			pct.Background(ui.RGBA(255, 255, 255, 0.22))
-		} else if pct.Hovered() {
-			pct.Background(ui.RGBA(255, 255, 255, 0.14))
-		}
 		pct.Children(func() {
-			ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(z)*100)))).
-				FontSize(11).TextColor(fg)
+			ui.Text(func() string {
+				a.rev.Get()
+				return fmt.Sprintf("%d%%", int(math.Round(float64(v.zoomFactor())*100)))
+			}).Style(style.FontSize(11), style.TextColor(func() style.Color {
+				a.rev.Get()
+				if v.zoomFactor() <= 1 {
+					return style.RGBA(255, 255, 255, 0.55)
+				}
+				return style.RGBA(255, 255, 255, 0.92)
+			}))
 		})
-		if z > 1 && pct.Clicked() {
+		pct.OnClick(func() {
 			a.resetViewerZoom()
-		}
-		a.viewerZoomButton(c, plusIcon, locales.ZoomIn(), z < maxViewerZoom, func() {
-			a.zoomViewer(z*zoomStep, stage.W/2, stage.H/2, stage)
+		})
+		a.viewerZoomButton(plusIcon, locales.ZoomIn(), func() bool {
+			return v.zoomFactor() < maxViewerZoom
+		}, func() {
+			r := stage()
+			a.zoomViewer(v.zoomFactor()*zoomStep, r.W/2, r.H/2, r)
 		})
 	})
 }
 
 // viewerZoomButton is one of the zoom bar's round buttons.
-func (a *app) viewerZoomButton(c *ui.Context, icon *ui.SVG, label string, enabled bool, fn func()) {
-	b := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Label(label).Tooltip(label).
+func (a *app) viewerZoomButton(icon *ui.SVG, label string, enabled func() bool, fn func()) {
+	b := ui.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.RGBA(255, 255, 255, 0.14))),
+		style.Pressed(style.Background(style.RGBA(255, 255, 255, 0.22)))).Label(label).Tooltip(label).
 		KeepFocus()
-	fg := ui.RGBA(255, 255, 255, 0.92)
-	if enabled {
-		if b.Pressed() {
-			b.Background(ui.RGBA(255, 255, 255, 0.22))
-		} else if b.Hovered() {
-			b.Background(ui.RGBA(255, 255, 255, 0.14))
-		}
-	} else {
-		b.Disabled(true)
-		fg = ui.RGBA(255, 255, 255, 0.28)
-	}
-	b.Children(func() { ui.Icon(c, icon).Size(13, 13).TextColor(fg) })
-	if enabled && b.Clicked() {
-		fn()
-	}
+	b.Disabled(func() bool {
+		a.rev.Get()
+		return !enabled()
+	})
+	b.Children(func() {
+		ui.Icon(icon).Style(style.Width(13), style.Height(13), style.TextColor(func() style.Color {
+			a.rev.Get()
+			if !enabled() {
+				return style.RGBA(255, 255, 255, 0.28)
+			}
+			return style.RGBA(255, 255, 255, 0.92)
+		}))
+	})
+	b.OnClick(fn)
 }
 
 // viewerArrow is one of the round buttons that walk the page's photos; the
 // end of the timeline dims it.
-func (a *app) viewerArrow(c *ui.Context, delta int, icon *ui.SVG) {
-	label := locales.NextPhoto()
-	if delta < 0 {
-		label = locales.PreviousPhoto()
-	}
-	enabled := a.viewerNeighbor(delta)
-	b := ui.ButtonBase(c).Size(40, 40).Radius(20).Center().Label(label).Tooltip(label).
-		Background(ui.RGBA(255, 255, 255, 0.10)).KeepFocus()
-	fg := ui.RGBA(255, 255, 255, 0.92)
-	if enabled {
-		if b.Pressed() {
-			b.Background(ui.RGBA(255, 255, 255, 0.22))
-		} else if b.Hovered() {
-			b.Background(ui.RGBA(255, 255, 255, 0.17))
+func (a *app) viewerArrow(delta int, icon *ui.SVG) {
+	label := func() string {
+		if delta < 0 {
+			return locales.PreviousPhoto()
 		}
-	} else {
-		b.Disabled(true)
-		fg = ui.RGBA(255, 255, 255, 0.28)
+		return locales.NextPhoto()
 	}
-	b.Children(func() { ui.Icon(c, icon).Size(18, 18).TextColor(fg) })
-	if enabled && b.Clicked() {
+	b := ui.ButtonBase().Style(style.Width(40), style.Height(40), style.Radius(20), style.Align(style.Center), style.Justify(style.Center), style.Background(style.RGBA(255, 255, 255, 0.10)),
+		style.Hover(style.Background(style.RGBA(255, 255, 255, 0.17))),
+		style.Pressed(style.Background(style.RGBA(255, 255, 255, 0.22)))).Label(label).Tooltip(label).
+		KeepFocus()
+	b.Disabled(func() bool {
+		a.rev.Get()
+		return !a.viewerNeighbor(delta)
+	})
+	b.Children(func() {
+		ui.Icon(icon).Style(style.Width(18), style.Height(18), style.TextColor(func() style.Color {
+			a.rev.Get()
+			if a.viewerNeighbor(delta) {
+				return style.RGBA(255, 255, 255, 0.92)
+			}
+			return style.RGBA(255, 255, 255, 0.28)
+		}))
+	})
+	b.OnClick(func() {
 		a.viewerMove(delta)
-	}
+	})
 }
 
 // viewerError tells why the image did not come, and offers to try again.
-func (a *app) viewerError(c *ui.Context, v *viewer) {
+func (a *app) viewerError(v *viewer) {
 	if errors.Is(v.err, errNoThumbhash) {
 		// The server has no thumbnail of the asset, as its null thumbhash
 		// tells: a large broken picture says what failed.
-		ui.Column(c.Key("viewer-no-thumbhash")).Fill().Center().Gap(14).Padding(24).Children(func() {
-			ui.Icon(c, brokenImageIcon).Size(72, 72).TextColor(ui.RGBA(255, 255, 255, 0.5))
-			ui.Text(c, locales.ThumbhashFailed()).FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
+		ui.Column().Key("viewer-no-thumbhash").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(14), style.Padding(24)).Children(func() {
+			ui.Icon(brokenImageIcon).Style(style.Width(72), style.Height(72), style.TextColor(style.RGBA(255, 255, 255, 0.5)))
+			ui.Text(locales.ThumbhashFailed()).Style(style.FontSize(17), style.FontWeight(600), style.TextColor(style.Hex("#ffffff")))
 		})
 		return
 	}
@@ -993,74 +1247,100 @@ func (a *app) viewerError(c *ui.Context, v *viewer) {
 	if errors.Is(v.err, errSessionExpired) {
 		title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 	}
-	ui.Column(c).Fill().Center().Gap(8).Padding(24).Children(func() {
-		ui.Box(c).Size(48, 48).Radius(12).Background(ui.RGBA(255, 255, 255, 0.08)).Center().
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
+		ui.Box().Style(style.Width(48), style.Height(48), style.Radius(12), style.Background(style.RGBA(255, 255, 255, 0.08)), style.Align(style.Center), style.Justify(style.Center)).
 			Children(func() {
-				ui.Icon(c, errorIcon).Size(22, 22).TextColor(ui.RGBA(255, 255, 255, 0.55))
+				ui.Icon(errorIcon).Style(style.Width(22), style.Height(22), style.TextColor(style.RGBA(255, 255, 255, 0.55)))
 			})
-		ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(ui.Hex("#ffffff"))
-		ui.Text(c, v.err.Error()).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.55)).
-			MaxWidth(420).TextAlign(ui.Center)
-		ui.Box(c).Height(4)
-		ui.PrimaryButton(c, action).OnClick(fn)
+		ui.Text(title).Style(style.FontSize(17), style.FontWeight(600), style.TextColor(style.Hex("#ffffff")))
+		ui.Text(v.err.Error()).Style(style.FontSize(12.5), style.TextColor(style.RGBA(255, 255, 255, 0.55)), style.MaxWidth(420), style.TextAlign(style.Center))
+		ui.Box().Style(style.Height(4))
+		ui.PrimaryButton(action).OnClick(fn)
 	})
 }
 
 // favoriteButton is the page's header button for the favorite mark: a red
 // heart while the asset is a favorite, a quiet outline while it is not.
-func (a *app) favoriteButton(c *ui.Context, v *viewer) {
-	t := c.Theme()
-	label := locales.CommonFavorite()
-	if v.favorite {
-		label = locales.CommonUnfavorite()
+func (a *app) favoriteButton(v *viewer) {
+	label := func() string {
+		a.rev.Get()
+		if v.favorite {
+			return locales.CommonUnfavorite()
+		}
+		return locales.CommonFavorite()
 	}
-	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label).
+	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed)),
+		style.Dynamic(func() style.Attr {
+			a.rev.Get()
+			if v.favorite {
+				return style.Background(style.Palette.SurfaceHover)
+			}
+			return style.Attr{}
+		})).Label(label).Tooltip(label).
 		KeepFocus()
-	switch {
-	case b.Pressed():
-		b.Background(t.SurfacePressed)
-	case b.Hovered() || v.favorite:
-		b.Background(t.SurfaceHover)
-	}
-	fg, icon := t.TextMuted, favoritesIcon
-	if v.favorite {
-		fg, icon = t.Danger, favoritesOnIcon
-	}
 	b.Children(func() {
-		heart := ui.Icon(c, icon).Size(15, 15).TextColor(fg)
-		if v.favoriteBusy {
-			heart.Opacity(0.5)
+		ui.Icon(func() *ui.SVG {
+			a.rev.Get()
+			if v.favorite {
+				return favoritesOnIcon
+			}
+			return favoritesIcon
+		}).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color {
+			a.rev.Get()
+			if v.favorite {
+				return style.Palette.Danger
+			}
+			return style.Palette.TextMuted
+		}), style.Opacity(func() float32 {
+			a.rev.Get()
+			if v.favoriteBusy {
+				return 0.5
+			}
+			return 1
+		}))
+	})
+	b.OnClick(func() {
+		if !v.favoriteBusy {
+			a.toggleFavorite(v)
 		}
 	})
-	if !v.favoriteBusy && b.Clicked() {
-		a.toggleFavorite(v)
-	}
 }
 
 // detailsButton is the page's header button for the details panel, lit
 // while the panel is out.
-func (a *app) detailsButton(c *ui.Context, open bool) {
-	t := c.Theme()
-	label := locales.DetailsTitle()
-	if open {
-		label = locales.DetailsHide()
+func (a *app) detailsButton(v *viewer) {
+	label := func() string {
+		a.rev.Get()
+		if v.showDetails {
+			return locales.DetailsHide()
+		}
+		return locales.DetailsTitle()
 	}
-	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label).
+	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed)),
+		style.Dynamic(func() style.Attr {
+			a.rev.Get()
+			if v.showDetails {
+				return style.Background(style.Palette.SurfaceHover)
+			}
+			return style.Attr{}
+		})).Label(label).Tooltip(label).
 		KeepFocus()
-	switch {
-	case b.Pressed():
-		b.Background(t.SurfacePressed)
-	case b.Hovered() || open:
-		b.Background(t.SurfaceHover)
-	}
-	fg := t.TextMuted
-	if open {
-		fg = t.Text
-	}
-	b.Children(func() { ui.Icon(c, infoIcon).Size(15, 15).TextColor(fg) })
-	if b.Clicked() {
+	b.Children(func() {
+		ui.Icon(infoIcon).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color {
+			a.rev.Get()
+			if v.showDetails {
+				return style.Palette.Text
+			}
+			return style.Palette.TextMuted
+		}))
+	})
+	b.OnClick(func() {
 		a.toggleDetails()
-	}
+	})
 }
 
 // detailFaces are how the details panel is made in the window's theme: the
@@ -1070,36 +1350,43 @@ func (a *app) detailsButton(c *ui.Context, open bool) {
 // and black on the light.
 type detailFaces struct {
 	pane     glass.Glass
-	ink      ui.Color
-	hover    ui.Color
-	press    ui.Color
-	row      ui.Color
-	rowHover ui.Color
-	cover    ui.Color
+	ink      style.Color
+	hover    style.Color
+	press    style.Color
+	row      style.Color
+	rowHover style.Color
+	cover    style.Color
 }
 
 // detailFacesOf returns the details panel's faces for a theme.
-func detailFacesOf(t *ui.Theme) detailFaces {
-	if t.Dark {
+func detailFacesOf(dark bool) detailFaces {
+	if dark {
 		return detailFaces{
-			pane:     glass.Glass{Tint: ui.RGBA(13, 14, 18, 0.5)},
-			ink:      ui.Hex("#ffffff"),
-			hover:    ui.RGBA(255, 255, 255, 0.12),
-			press:    ui.RGBA(255, 255, 255, 0.2),
-			row:      ui.RGBA(255, 255, 255, 0.04),
-			rowHover: ui.RGBA(255, 255, 255, 0.1),
-			cover:    ui.RGBA(255, 255, 255, 0.1),
+			pane:     glass.Glass{Tint: style.RGBA(13, 14, 18, 0.5)},
+			ink:      style.Hex("#ffffff"),
+			hover:    style.RGBA(255, 255, 255, 0.12),
+			press:    style.RGBA(255, 255, 255, 0.2),
+			row:      style.RGBA(255, 255, 255, 0.04),
+			rowHover: style.RGBA(255, 255, 255, 0.1),
+			cover:    style.RGBA(255, 255, 255, 0.1),
 		}
 	}
 	return detailFaces{
-		pane:     glass.Glass{Tint: ui.RGBA(250, 250, 252, 0.5)},
-		ink:      ui.Hex("#18181b"),
-		hover:    ui.RGBA(0, 0, 0, 0.06),
-		press:    ui.RGBA(0, 0, 0, 0.1),
-		row:      ui.RGBA(0, 0, 0, 0.05),
-		rowHover: ui.RGBA(0, 0, 0, 0.08),
-		cover:    ui.RGBA(0, 0, 0, 0.08),
+		pane:     glass.Glass{Tint: style.RGBA(250, 250, 252, 0.5)},
+		ink:      style.Hex("#18181b"),
+		hover:    style.RGBA(0, 0, 0, 0.06),
+		press:    style.RGBA(0, 0, 0, 0.1),
+		row:      style.RGBA(0, 0, 0, 0.05),
+		rowHover: style.RGBA(0, 0, 0, 0.08),
+		cover:    style.RGBA(0, 0, 0, 0.08),
 	}
+}
+
+// detailsKey is what the details panel shows: the asset's details, or the
+// error that kept them from coming.
+type detailsKey struct {
+	d   *assetDetails
+	err string
 }
 
 // viewerDetails is the panel at the stage's right: what the asset says of
@@ -1107,129 +1394,117 @@ func detailFacesOf(t *ui.Theme) detailFaces {
 // liquid glass over the photo, dark in a dark window and light in a light
 // one, its corners round and its edges clear of the stage's; it slides in
 // from the right edge as it shows and back out as it goes.
-func (a *app) viewerDetails(c *ui.Context, v *viewer) {
-	f := detailFacesOf(c.Theme())
-	ui.Box(c.Key("viewer-details")).Absolute().
-		Right(detailsMargin).Top(detailsMargin).Bottom(detailsMargin).Width(detailsW).
-		Radius(16).
-		Material(f.pane).
-		Padding(16, 16, 12, 16).
-		Transition(ui.ElementTransition{
-			Duration: detailsSlide,
-			Enter:    &ui.Motion{XPercent: 100, X: detailsMargin, Opacity: 1},
-			Exit:     &ui.Motion{XPercent: 100, X: detailsMargin, Opacity: 1},
-		}).Children(func() {
-		ui.Row(c).Height(26).Shrink(0).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.DetailsTitle()).FontSize(13.5).FontWeight(600).TextColor(f.ink)
-			ui.Spacer(c)
-			b := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().
+func (a *app) viewerDetails(v *viewer, dark bool) {
+	f := detailFacesOf(dark)
+	ui.Box().Key("viewer-details").Style(style.Position(style.Absolute), style.Right(detailsMargin), style.Top(detailsMargin), style.Bottom(detailsMargin), style.Width(detailsW), style.Radius(16), style.Padding(16, 16, 12, 16),
+		style.Enter(style.TranslatePercent(100, 0), style.Translate(detailsMargin, 0), style.Opacity(0)),
+		style.Exit(style.TranslatePercent(100, 0), style.Translate(detailsMargin, 0), style.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: detailsSlide, Ease: ui.EaseOut}, Pose: true, Opacity: true, ExitDuration: detailsSlide})).
+		Material(f.pane).Children(func() {
+		ui.Row().Style(style.Height(26), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.DetailsTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(f.ink))
+			ui.Spacer()
+			b := ui.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(f.hover)),
+				style.Pressed(style.Background(f.press))).
 				Label(locales.DetailsClose()).Tooltip(locales.DetailsClose()).KeepFocus()
-			if b.Pressed() {
-				b.Background(f.press)
-			} else if b.Hovered() {
-				b.Background(f.hover)
-			}
 			b.Children(func() {
-				ui.Icon(c, closeIcon).Size(13, 13).TextColor(f.ink.Alpha(0.65))
+				ui.Icon(closeIcon).Style(style.Width(13), style.Height(13), style.TextColor(f.ink.Alpha(0.65)))
 			})
-			if b.Clicked() {
+			b.OnClick(func() {
 				a.toggleDetails()
+			})
+		})
+		ui.DynamicOn(func() detailsKey {
+			a.rev.Get()
+			k := detailsKey{d: v.details}
+			if v.detailsErr != nil {
+				k.err = v.detailsErr.Error()
+			}
+			return k
+		}, func(k detailsKey) {
+			switch {
+			case k.err != "":
+				a.viewerDetailsError(f, v)
+			case k.d == nil:
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+					ui.Spinner().Label(locales.DetailsLoading()).Style(style.TextColor(f.ink.Alpha(0.6)))
+					ui.Text(locales.DetailsLoadingEllipsis()).Style(style.FontSize(11.5), style.TextColor(f.ink.Alpha(0.6)))
+				})
+			default:
+				ui.ScrollView().Style(style.Grow(1)).Children(func() {
+					ui.Column().Style(style.Gap(12), style.Padding(0, 4, 8, 0)).Children(func() {
+						for _, row := range v.detailRows() {
+							ui.Column().Style(style.Gap(2)).Children(func() {
+								ui.Text(row.label).Style(style.FontSize(10.5), style.TextColor(f.ink.Alpha(0.55)))
+								if row.copyable {
+									ui.Row().Style(style.Gap(4), style.Align(style.Start)).Children(func() {
+										ui.Text(row.value).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(f.ink))
+										a.detailCopyButton(f, row.value)
+									})
+									return
+								}
+								ui.Text(row.value).Style(style.FontSize(12.5), style.TextColor(f.ink))
+							})
+						}
+						if len(k.d.Albums) > 0 {
+							ui.Column().Style(style.Gap(4)).Children(func() {
+								ui.Text(locales.CommonAlbums()).Style(style.FontSize(10.5), style.TextColor(f.ink.Alpha(0.55)))
+								for _, al := range k.d.Albums {
+									a.detailAlbumRow(f, al)
+								}
+							})
+						}
+					})
+				})
 			}
 		})
-		switch {
-		case v.detailsErr != nil:
-			a.viewerDetailsError(c, f, v)
-		case v.details == nil:
-			ui.Column(c).Grow(1).Center().Gap(10).Children(func() {
-				ui.Spinner(c).Label(locales.DetailsLoading()).TextColor(f.ink.Alpha(0.6))
-				ui.Text(c, locales.DetailsLoadingEllipsis()).FontSize(11.5).TextColor(f.ink.Alpha(0.6))
-			})
-		default:
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Gap(12).Padding(0, 4, 8, 0).Children(func() {
-					for _, row := range v.detailRows() {
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Text(c, row.label).FontSize(10.5).
-								TextColor(f.ink.Alpha(0.55))
-							if row.copyable {
-								ui.Row(c).Gap(4).AlignItems(ui.Start).Children(func() {
-									ui.Text(c, row.value).Grow(1).MinWidth(0).
-										FontSize(12.5).TextColor(f.ink)
-									a.detailCopyButton(c, f, row.value)
-								})
-								return
-							}
-							ui.Text(c, row.value).FontSize(12.5).TextColor(f.ink)
-						})
-					}
-					if d := v.details; d != nil && len(d.Albums) > 0 {
-						ui.Column(c).Gap(4).Children(func() {
-							ui.Text(c, locales.CommonAlbums()).FontSize(10.5).
-								TextColor(f.ink.Alpha(0.55))
-							for _, al := range d.Albums {
-								a.detailAlbumRow(c, f, al)
-							}
-						})
-					}
-				})
-			})
-		}
 	})
 }
 
 // detailCopyButton copies a value of the details panel, as the file's name,
 // to the clipboard.
-func (a *app) detailCopyButton(c *ui.Context, f detailFaces, value string) {
-	b := ui.ButtonBase(c).Size(18, 18).Shrink(0).Radius(4).Center().
+func (a *app) detailCopyButton(f detailFaces, value string) {
+	c := ui.Current()
+	b := ui.ButtonBase().Style(style.Width(18), style.Height(18), style.NoShrink(true), style.Radius(4), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(f.hover)),
+		style.Pressed(style.Background(f.press))).
 		Label(locales.DetailsCopyFilename()).Tooltip(locales.DetailsCopyFilename())
-	if b.Pressed() {
-		b.Background(f.press)
-	} else if b.Hovered() {
-		b.Background(f.hover)
-	}
-	fg := f.ink.Alpha(0.55)
-	if b.Hovered() {
-		fg = f.ink.Alpha(0.85)
-	}
-	b.Children(func() { ui.Icon(c, copyIcon).Size(12, 12).TextColor(fg) })
-	if b.Clicked() {
+	b.Children(func() {
+		ui.Icon(copyIcon).Style(style.Width(12), style.Height(12), style.TextColor(f.ink.Alpha(0.55)))
+	})
+	b.OnClick(func() {
 		c.WriteClipboard(value)
 		c.Toast(locales.DetailsFilenameCopied())
-	}
+	})
 }
 
 // detailAlbumRow shows an album that holds the asset: its cover, its name
 // and how many assets it holds. A click opens the album's days.
-func (a *app) detailAlbumRow(c *ui.Context, f detailFaces, al assetAlbum) {
-	row := ui.Row(c).Height(40).Padding(4).Gap(8).Radius(8).AlignItems(ui.Center).
-		Background(f.row).Cursor(ui.CursorPointer).
+func (a *app) detailAlbumRow(f detailFaces, al assetAlbum) {
+	row := ui.Row().Style(style.Height(40), style.Padding(4), style.Gap(8), style.Radius(8), style.Align(style.Center), style.Background(f.row), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(f.rowHover))).
 		Label(locales.AlbumOpenPhoto(al.Name))
-	if row.Hovered() {
-		row.Background(f.rowHover)
-	}
 	row.Children(func() {
-		cover := ui.Box(c).Size(30, 30).Shrink(0).Radius(6).Clip().
-			Background(f.cover)
+		cover := ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(6), style.Overflow(style.Clip), style.Background(f.cover), style.Align(style.Center), style.Justify(style.Center))
 		if al.Bm != nil {
-			cover.Children(func() { ui.Image(c, al.Bm).Fill().Fit(ui.Cover) })
+			cover.Children(func() { ui.Image(al.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
 		} else {
-			cover.Center().Children(func() {
-				ui.Icon(c, albumsIcon).Size(14, 14).TextColor(f.ink.Alpha(0.45))
+			cover.Children(func() {
+				ui.Icon(albumsIcon).Style(style.Width(14), style.Height(14), style.TextColor(f.ink.Alpha(0.45)))
 			})
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, al.Name).FontSize(12).SingleLine().Ellipsis("…").
-				TextColor(f.ink)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+			ui.Text(al.Name).Style(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(f.ink))
 			if al.Count > 0 {
-				ui.Text(c, locales.CountItems(al.Count)).FontSize(10.5).
-					TextColor(f.ink.Alpha(0.55))
+				ui.Text(locales.CountItems(al.Count)).Style(style.FontSize(10.5), style.TextColor(f.ink.Alpha(0.55)))
 			}
 		})
-		ui.Icon(c, forwardIcon).Size(12, 12).TextColor(f.ink.Alpha(0.3))
+		ui.Icon(forwardIcon).Style(style.Width(12), style.Height(12), style.TextColor(f.ink.Alpha(0.3)))
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.openDetailAlbum(al)
-	}
+	})
 }
 
 // openDetailAlbum shows the days of an album the image page lists, leaving
@@ -1266,17 +1541,15 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 
 // viewerDetailsError tells why the details did not come, and offers to try
 // again.
-func (a *app) viewerDetailsError(c *ui.Context, f detailFaces, v *viewer) {
+func (a *app) viewerDetailsError(f detailFaces, v *viewer) {
 	title, action, fn := locales.DetailsFailed(), locales.CommonRetry(), func() { a.loadDetails(v) }
 	if errors.Is(v.detailsErr, errSessionExpired) {
 		title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 	}
-	ui.Column(c).Grow(1).Center().Gap(8).Padding(8).Children(func() {
-		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(f.ink)
-		ui.Text(c, v.detailsErr.Error()).FontSize(11.5).
-			TextColor(f.ink.Alpha(0.55)).
-			MaxWidth(detailsW - 48).TextAlign(ui.Center)
-		ui.PrimaryButton(c, action).OnClick(fn)
+	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(8)).Children(func() {
+		ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(f.ink))
+		ui.Text(v.detailsErr.Error()).Style(style.FontSize(11.5), style.TextColor(f.ink.Alpha(0.55)), style.MaxWidth(detailsW-48), style.TextAlign(style.Center))
+		ui.PrimaryButton(action).OnClick(fn)
 	})
 }
 
@@ -1400,61 +1673,15 @@ func byteSize(n int64) string {
 }
 
 // viewerVideoMark notes that the still is a video's, and how long it runs.
-func (a *app) viewerVideoMark(c *ui.Context, ms int) {
+func (a *app) viewerVideoMark(ms int) {
 	text := locales.CommonVideo()
 	if ms > 0 {
 		text += " · " + durationLabel(ms)
 	}
-	ui.Row(c).Absolute().Left(20).Bottom(20).Height(26).Padding(0, 10).Gap(5).Radius(13).
-		Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, playIcon).Size(10, 10).TextColor(ui.Hex("#ffffff"))
-		ui.Text(c, text).FontSize(11.5).TextColor(ui.Hex("#ffffff"))
+	ui.Row().Style(style.Position(style.Absolute), style.Left(20), style.Bottom(20), style.Height(26), style.Padding(0, 10), style.Gap(5), style.Radius(13), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center)).Children(func() {
+		ui.Icon(playIcon).Style(style.Width(10), style.Height(10), style.TextColor(style.Hex("#ffffff")))
+		ui.Text(text).Style(style.FontSize(11.5), style.TextColor(style.Hex("#ffffff")))
 	})
-}
-
-// holdLivePhoto plays a live photo's motion while its still is held for
-// livePressDelay, and stops it as the press ends. A press that wanders is a
-// drag, which pans the zoomed still instead.
-func (a *app) holdLivePhoto(c *ui.Context, v *viewer, p *photo, stage ui.Element, photoStage ui.Rect) {
-	if v.liveOn {
-		if !stage.Pressed() {
-			a.stopVideo()
-			c.After(0)
-		}
-		return
-	}
-	if !stage.Pressed() {
-		v.liveAt = time.Time{}
-		return
-	}
-	px, py, ok := stage.PointerPosition()
-	if !ok {
-		v.liveAt = time.Time{}
-		return
-	}
-	lay := v.layout(photoStage, v.bm)
-	if lay.w <= 0 || px < lay.x || px >= lay.x+lay.w ||
-		py < lay.y || py >= lay.y+lay.h {
-		// The still is not under the pointer.
-		v.liveAt = time.Time{}
-		return
-	}
-	if v.liveAt.IsZero() {
-		v.liveAt = c.Now()
-		v.liveX, v.liveY = px, py
-		c.After(livePressDelay)
-		return
-	}
-	if dx, dy := px-v.liveX, py-v.liveY; dx > livePressSlop || dx < -livePressSlop ||
-		dy > livePressSlop || dy < -livePressSlop {
-		v.liveAt = time.Time{}
-		return
-	}
-	if c.Now().Sub(v.liveAt) >= livePressDelay {
-		v.liveAt = time.Time{}
-		a.playLivePhoto(p.LiveVideo)
-		c.After(0)
-	}
 }
 
 // playLivePhoto plays the video of a live photo, as holding its still does:
@@ -1465,36 +1692,34 @@ func (a *app) playLivePhoto(id string) {
 	if v := a.main.viewer; v != nil {
 		v.liveOn = true
 	}
+	a.changed()
 }
 
 // viewerLiveVideo shows a live photo's motion in its still's room, the still
 // standing in until the motion's first picture comes.
-func (a *app) viewerLiveVideo(c *ui.Context, v *viewer, lay viewerLayout) {
+func (a *app) viewerLiveVideo(v *viewer, lay func() viewerLayout) {
 	p := a.video.player
-	if lay.w > 0 {
-		ui.Video(c, p).Absolute().Left(lay.x).Top(lay.y).
-			Width(lay.w).Height(lay.h).Fit(ui.Contain)
-		if !p.Ready() {
-			ui.Image(c, v.bm).Absolute().Left(lay.x).Top(lay.y).
-				Width(lay.w).Height(lay.h).Fit(ui.Contain)
-		}
-		return
-	}
-	// The first frame, before the stage's box is known.
-	ui.Box(c).Fill().Padding(viewerPad).Children(func() {
-		ui.Video(c, p).Fill().Fit(ui.Contain)
-		if !p.Ready() {
-			ui.Image(c, v.bm).Fill().Fit(ui.Contain)
-		}
+	ui.Video(p).
+		Fit(ui.Contain).Style(style.Position(style.Absolute), style.Dynamic(func() style.Attr {
+		a.rev.Get()
+		l := lay()
+		return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
+	}))
+	ui.Show(func() bool { return !p.Ready() }, func() {
+		ui.Image(v.bm).
+			Fit(ui.Contain).Style(style.Position(style.Absolute), style.Dynamic(func() style.Attr {
+			a.rev.Get()
+			l := lay()
+			return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
+		}))
 	})
 }
 
 // viewerLiveMark notes that the still is a live photo's.
-func (a *app) viewerLiveMark(c *ui.Context) {
-	ui.Row(c).Absolute().Left(20).Bottom(20).Height(26).Padding(0, 10).Gap(5).Radius(13).
-		Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, livePhotoIcon).Size(13, 13).TextColor(ui.Hex("#ffffff"))
-		ui.Text(c, locales.CommonLivePhoto()).FontSize(11.5).TextColor(ui.Hex("#ffffff"))
+func (a *app) viewerLiveMark() {
+	ui.Row().Style(style.Position(style.Absolute), style.Left(20), style.Bottom(20), style.Height(26), style.Padding(0, 10), style.Gap(5), style.Radius(13), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center)).Children(func() {
+		ui.Icon(livePhotoIcon).Style(style.Width(13), style.Height(13), style.TextColor(style.Hex("#ffffff")))
+		ui.Text(locales.CommonLivePhoto()).Style(style.FontSize(11.5), style.TextColor(style.Hex("#ffffff")))
 	})
 }
 

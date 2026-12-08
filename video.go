@@ -204,6 +204,7 @@ func (a *app) toggleVideoMuted() {
 	}
 	a.video.muted = !p.Muted()
 	p.SetMuted(a.video.muted)
+	a.changed()
 }
 
 // videoServer starts the loopback server the first time a video opens.
@@ -229,6 +230,7 @@ func (a *app) retryVideo() {
 	}
 	a.stopVideo()
 	a.playVideo(id)
+	a.changed()
 }
 
 // stopVideo closes the player, and its sound. The server stays for the next

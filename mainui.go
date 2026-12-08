@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/loading"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"immich-mygo/locales"
@@ -43,6 +43,24 @@ var albumPickPop = ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Mi
 // timeline's selection, fades.
 var albumPickFade = ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}
 
+// selectVeil fades the veil over a chosen tile in and out.
+var selectVeil = style.Of(
+	style.Enter(style.Opacity(0)),
+	style.Exit(style.Opacity(0)),
+	ui.Animate(&ui.Transition{Animation: albumPickFade, Opacity: true, ExitDuration: 90 * time.Millisecond}),
+)
+
+// selectCheck springs a chosen tile's check up, and lets it shrink away.
+var selectCheck = style.Of(
+	style.Enter(style.Scale(0.4)),
+	style.Exit(style.Scale(0.6)),
+	ui.Animate(&ui.Transition{Animation: albumPickPop, Pose: true, ExitDuration: 90 * time.Millisecond}),
+)
+
+// selectionShade is the shade the selection's bar casts over the photos,
+// deeper in the dark.
+var selectionShade = style.LightDark(style.RGBA(0, 0, 0, 0.22), style.RGBA(0, 0, 0, 0.5))
+
 // selectBarMotion is how the selection's bar comes up from the card's edge,
 // and goes back down: a spring short enough to answer the tap that opened
 // it, with a hint of bounce at the end.
@@ -54,10 +72,9 @@ type photoMatch struct{ id string }
 
 // photoFlight is how a photo goes between its thumbnail and the image
 // page: from the one's box to the other's, its picture scaled on the way.
-func photoFlight(id string) ui.ElementTransition {
-	return ui.ElementTransition{
-		Duration:     260 * time.Millisecond,
-		Ease:         ui.CubicBezier(0.25, 1, 0.5, 1),
+func photoFlight(id string) *ui.Transition {
+	return &ui.Transition{
+		Animation:    ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(0.25, 1, 0.5, 1)},
 		Match:        photoMatch{id},
 		Fly:          true,
 		ScaleContent: true,
@@ -67,15 +84,18 @@ func photoFlight(id string) ui.ElementTransition {
 	}
 }
 
-// photoStageFlight fades the image page in over the timeline as a photo
-// flies in, and the timeline back over it as the photo returns.
-var photoStageFlight = ui.ElementTransition{
-	Duration: 220 * time.Millisecond,
-	Ease:     ui.CubicBezier(0.25, 1, 0.5, 1),
-	Enter:    &ui.Motion{},
-	Exit:     &ui.Motion{},
-	Colors:   true,
-}
+// photoStage is the style of the card's stage: the image page fades in
+// over the timeline as a photo flies in, and the timeline back over it as
+// the photo returns.
+var photoStage = style.Of(
+	style.Enter(style.Opacity(0)),
+	style.Exit(style.Opacity(0)),
+	ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.CubicBezier(0.25, 1, 0.5, 1)},
+		Opacity:   true,
+		Colors:    true,
+	}),
+)
 
 // section is a page the main window's sidebar leads to.
 type section uint8
@@ -120,8 +140,6 @@ type feed struct {
 	// loaded again, by asset ID, whose pixels the fresh days take instead
 	// of loading them anew.
 	carried map[string]*photo
-	grid    ui.GridState
-	list    ui.ListState
 }
 
 // peopleList is the people the search's people picker offers, and how
@@ -167,17 +185,22 @@ const (
 // searchState is the header's expandable search field, and the panel of
 // filter conditions it opens beneath itself.
 type searchState struct {
-	open         bool
-	query        string
-	focused      bool
-	focusPending bool
-	// filtersOpen shows the filter panel; filtersGrown tells that its first
-	// frame passed, so that it grows downward from nothing. filtersShown
-	// tells that this widening opened it once, so that a search submitted
-	// from it does not open it again.
-	filtersOpen  bool
-	filtersGrown bool
+	open  *ui.Signal[bool]
+	query *ui.Signal[string]
+	// filtersOpen shows the filter panel; filtersShown tells that this
+	// widening opened it once, so that a search submitted from it does not
+	// open it again. filtersGrown tells that the panel is at its height.
+	filtersOpen  *ui.Signal[bool]
 	filtersShown bool
+	filtersGrown bool
+	// focused and focusPending follow the field: whether it had the focus,
+	// which a loss of it closes the search from, and whether the click
+	// that opened it still asks for it. albumSearchPending and
+	// personSearchPending ask for the focus of a picker's field.
+	focused             bool
+	focusPending        bool
+	albumSearchPending  bool
+	personSearchPending bool
 	// mediaType and favorite are the filter conditions chosen: 0 for all,
 	// 1 for the first choice, and 2 for the second. albumIDs are the albums
 	// the search asks for, noAlbum asks for the assets that no album holds,
@@ -187,33 +210,47 @@ type searchState struct {
 	// the picker offers were asked for, once. mode is the way the words are
 	// searched, and modeChosen tells that the user chose it rather than the
 	// server's machine learning deciding it.
-	mediaType   int
-	favorite    int
+	mediaType   *ui.Signal[int]
+	favorite    *ui.Signal[int]
 	albumIDs    []string
 	noAlbum     bool
 	albumName   string
-	albumPick   string
+	albumPick   *ui.Signal[string]
 	albumsTried bool
 	// albumPicker shows the albums in place of the conditions; albumQuery
-	// narrows them by name, and albumSearchPending asks the focus of its
-	// field until it has it. albumMulti tells that a click adds an album to
+	// narrows them by name. albumMulti tells that a click adds an album to
 	// the choice rather than choosing it alone.
-	albumPicker        bool
-	albumQuery         string
-	albumSearchPending bool
-	albumMulti         bool
+	albumPicker *ui.Signal[bool]
+	albumQuery  *ui.Signal[string]
+	albumMulti  *ui.Signal[bool]
 	// personIDs are the people the search asks for; personPicker shows the
-	// people in place of the conditions, personQuery narrows them by name,
-	// and personSearchPending asks the focus of its field until it has it.
-	// personMulti tells that a click adds a person to the choice rather
-	// than choosing them alone.
-	personIDs           []string
-	personPicker        bool
-	personQuery         string
-	personSearchPending bool
-	personMulti         bool
-	mode                int
-	modeChosen          bool
+	// people in place of the conditions, and personQuery narrows them by
+	// name. personMulti tells that a click adds a person to the choice
+	// rather than choosing them alone.
+	personIDs    []string
+	personPicker *ui.Signal[bool]
+	personQuery  *ui.Signal[string]
+	personMulti  *ui.Signal[bool]
+	mode         *ui.Signal[int]
+	modeChosen   bool
+}
+
+func newSearchState() searchState {
+	return searchState{
+		open:         ui.NewSignal(false),
+		query:        ui.NewSignal(""),
+		filtersOpen:  ui.NewSignal(false),
+		mediaType:    ui.NewSignal(0),
+		favorite:     ui.NewSignal(0),
+		albumPick:    ui.NewSignal(""),
+		albumPicker:  ui.NewSignal(false),
+		albumQuery:   ui.NewSignal(""),
+		albumMulti:   ui.NewSignal(false),
+		personPicker: ui.NewSignal(false),
+		personQuery:  ui.NewSignal(""),
+		personMulti:  ui.NewSignal(false),
+		mode:         ui.NewSignal(0),
+	}
 }
 
 // searchResults is the page a search opens in place of the section: what it
@@ -245,9 +282,9 @@ type albumBackdrop struct {
 // name: the album it renames, the name being typed, and how saving it
 // went. seq tells the save in flight from one started after it.
 type albumRenameState struct {
-	open  bool
+	open  *ui.Signal[bool]
 	album *album
-	value string
+	value *ui.Signal[string]
 	err   string
 	busy  bool
 	seq   int
@@ -256,8 +293,16 @@ type albumRenameState struct {
 // albumDeleteState is the alert that asks before an album of the grid is
 // deleted from the server.
 type albumDeleteState struct {
-	open  bool
+	open  *ui.Signal[bool]
 	album *album
+}
+
+func newAlbumRenameState() albumRenameState {
+	return albumRenameState{open: ui.NewSignal(false), value: ui.NewSignal("")}
+}
+
+func newAlbumDeleteState() albumDeleteState {
+	return albumDeleteState{open: ui.NewSignal(false)}
 }
 
 // uploadStatus is how one file of a local upload went.
@@ -291,7 +336,7 @@ type uploadFile struct {
 // taking it over.
 type albumUpload struct {
 	// open tells that the task list shows over the window.
-	open  bool
+	open  *ui.Signal[bool]
 	busy  bool
 	seq   int
 	album string
@@ -302,10 +347,6 @@ type albumUpload struct {
 	// upload's alone.
 	batchStart int
 	files      []uploadFile
-	list       ui.ListState
-	// scrollEnd asks the next build to show the end of the list, where a
-	// new upload's files joined the earlier ones.
-	scrollEnd bool
 	// adding tells that the files are in and the album is taking them.
 	adding bool
 	// summaryErr and summaryWarn mark how the last upload went, which the
@@ -315,13 +356,17 @@ type albumUpload struct {
 	summaryWarn bool
 }
 
+func newAlbumUpload() albumUpload {
+	return albumUpload{open: ui.NewSignal(false)}
+}
+
 // selectState is the timeline's choice of many assets at once: the ones
 // chosen, the timeline they belong to, and the request that takes them all.
 // albumPick shows the albums they can be added to, and trashAsk asks before
 // they go to the trash.
 type selectState struct {
 	on     bool
-	chosen ui.Selection[string]
+	chosen *ui.Set[string]
 	// feed is the timeline the choice was made in; leaving it ends the
 	// choice.
 	feed *feed
@@ -335,11 +380,18 @@ type selectState struct {
 	busy   bool
 	action string
 	seq    int
-	// albumPick shows the albums of the dialog that adds the chosen to one,
-	// which its list draws from albumPickList.
-	albumPick     bool
-	albumPickList ui.ListState
-	trashAsk      bool
+	// albumPick shows the albums of the dialog that adds the chosen to one;
+	// trashAsk asks before they go to the trash.
+	albumPick *ui.Signal[bool]
+	trashAsk  *ui.Signal[bool]
+}
+
+func newSelectState() selectState {
+	return selectState{
+		chosen:    ui.NewSet[string](),
+		albumPick: ui.NewSignal(false),
+		trashAsk:  ui.NewSignal(false),
+	}
 }
 
 // mainState is the main window: the section shown, and each section's
@@ -359,13 +411,13 @@ type mainState struct {
 	albumOpen  *album
 	albumFeed  feed
 	albumBack  *albumBackdrop
-	albumQuery string
+	albumQuery *ui.Signal[string]
 	// albumRename and albumDelete are the dialogs of the grid: the one
 	// gives an album another name, the other asks before deleting it.
 	albumRename albumRenameState
 	albumDelete albumDeleteState
 	// albumMenu is the album whose context menu shows.
-	albumMenu string
+	albumMenu *album
 	// upload is a local upload on its way into an album, whose files the
 	// task list floats over the window while the title bar's button shows
 	// or hides it.
@@ -376,10 +428,10 @@ type mainState struct {
 	// viewer is the image page shown in place of the timeline, or nil.
 	viewer *viewer
 	// sidebarHidden hides the sidebar, which the card's header then offers
-	// to bring back. sidebarProgress is how far it shows this frame, 0 to
-	// 1, which the header reads.
-	sidebarHidden   bool
-	sidebarProgress float32
+	// to bring back. sidebarAnim is how far it shows, 0 to 1, which the
+	// header reads.
+	sidebarHidden bool
+	sidebarAnim   *ui.Animated
 	// avatar is the user's profile image once it loads; avatarFailed tells
 	// a load that failed, which leaves their initial in its place.
 	avatar       *ui.Bitmap
@@ -393,6 +445,18 @@ type mainState struct {
 	// machine learning does; without it, a search reads file names until
 	// the user chooses another way.
 	clipEnabled bool
+}
+
+func newMainState() mainState {
+	return mainState{
+		explore:     newExploreState(),
+		albumQuery:  ui.NewSignal(""),
+		albumRename: newAlbumRenameState(),
+		albumDelete: newAlbumDeleteState(),
+		upload:      newAlbumUpload(),
+		selection:   newSelectState(),
+		search:      newSearchState(),
+	}
 }
 
 func (m *mainState) current() *feed {
@@ -482,29 +546,36 @@ func svgIcon(shapes string) *ui.SVG {
 // mainView is the window after a login: a sidebar on the left, and the
 // section's card beside it, as kero draws its own. The sidebar slides
 // away in whole pixels as it hides, the card taking its room.
-func (a *app) mainView(c *ui.Context) {
-	t := c.Theme()
-	row := ui.Row(c).Fill().AlignItems(ui.Stretch).Background(windowTint(t))
-	progress := row.AnimateTo("sidebar", b2f(!a.main.sidebarHidden), sidebarMotion)
-	a.main.sidebarProgress = progress
-	sideW := float32(math.Round(float64(sidebarWidth * min(max(progress, 0), 1))))
-	row.Children(func() {
-		ui.Row(c).Width(sideW).Shrink(0).AlignItems(ui.Stretch).ClipX().Children(func() {
+func (a *app) mainView() {
+	progress := ui.AnimateTo(func() float32 {
+		a.rev.Get()
+		return b2f(!a.main.sidebarHidden)
+	}, sidebarMotion)
+	a.main.sidebarAnim = progress
+	sideW := func() float32 {
+		return float32(math.Round(float64(sidebarWidth * min(max(progress.Get(), 0), 1))))
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(windowTint)).Children(func() {
+		ui.Row().Style(style.Width(func() style.Length { return style.Length(sideW()) }), style.NoShrink(true), style.Align(style.Stretch), style.Overflow(style.ClipX)).Children(func() {
 			// The tint and the drag area belong to this column, which the
 			// row stretches to the window's height: a column of its own
 			// would be no taller than what the sidebar lists.
-			ui.Column(c).Width(sidebarWidth).Shrink(0).DragWindow().
-				Padding(0, 10, 10, 10).Margin(0, 0, 0, sideW-sidebarWidth).
-				Opacity(0.4 + 0.6*progress).Children(func() {
-				a.mainSidebar(c)
-			})
+			ui.Column().Style(style.Width(sidebarWidth), style.NoShrink(true), style.Padding(0, 10, 10, 10), style.Dynamic(func() style.Attr {
+				return style.Of(
+					style.Margin(0, 0, 0, sideW()-sidebarWidth),
+					style.Opacity(0.4+0.6*progress.Get()),
+				)
+			})).DragWindow().
+				Children(func() {
+					a.mainSidebar()
+				})
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Padding(8).DragWindow().Clip().Children(func() {
-			ui.Column(c).Grow(1).MinHeight(0).Radius(12).Background(cardFace(t)).
-				Border(1, t.Border).Clip().Children(func() {
-				a.cardHeader(c)
-				a.cardBody(c)
-				a.selectBar(c)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(8), style.Overflow(style.Clip)).DragWindow().Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Radius(12), style.Background(cardFace), style.BorderWidth(1), style.BorderColor(style.Palette.
+				Border), style.Overflow(style.Clip)).Children(func() {
+				a.cardHeader()
+				a.cardBody()
+				a.selectBar()
 			})
 		})
 	})
@@ -518,114 +589,137 @@ func b2f(b bool) float32 {
 	return 0
 }
 
-// windowTint is the window's fill behind the sidebar and around the card:
-// one color for all that is not content, a shade off the card's in the
-// light, the theme's background in the dark.
-func windowTint(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return t.Background
-	}
-	return ui.Hex("#eceef4")
+// pointerState follows whether the pointer is over an element and whether
+// its main button holds it, for a style that needs one look to win over
+// another, as a chosen row's over its hover.
+type pointerState struct {
+	hover *ui.Signal[bool]
+	press *ui.Signal[bool]
 }
 
-// cardFace is the card's fill: white in the light, the theme's surface in
-// the dark, where it stands above the window.
-func cardFace(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return t.Surface
-	}
-	return t.Background
+// trackPointer gives el handlers that keep p current.
+func trackPointer(el ui.Element, p *pointerState) {
+	el.OnHover(func(in bool) { p.hover.Set(in) })
+	el.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				p.press.Set(true)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			p.press.Set(false)
+		}
+	})
 }
 
-// rowHover is what a sidebar row's fill becomes under the pointer.
-func rowHover(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.RGBA(255, 255, 255, 0.06)
-	}
-	return ui.RGBA(0, 0, 0, 0.045)
+func newPointerState() *pointerState {
+	return &pointerState{hover: ui.NewSignal(false), press: ui.NewSignal(false)}
 }
 
-// rowPress is what a sidebar row's fill becomes while the pointer holds it.
-func rowPress(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.RGBA(255, 255, 255, 0.10)
-	}
-	return ui.RGBA(0, 0, 0, 0.08)
-}
+// The window's fills, made once: they follow the theme as they paint.
+var (
+	// windowTint is the window's fill behind the sidebar and around the
+	// card: one color for all that is not content, a shade off the card's
+	// in the light, the theme's background in the dark.
+	windowTint = style.LightDark(style.Hex("#eceef4"), style.Palette.Background)
+	// cardFace is the card's fill: white in the light, the theme's surface
+	// in the dark, where it stands above the window.
+	cardFace = style.LightDark(style.Palette.Background, style.Palette.Surface)
+	// rowHover is what a sidebar row's fill becomes under the pointer.
+	rowHover = style.LightDark(style.RGBA(0, 0, 0, 0.045), style.RGBA(255, 255, 255, 0.06))
+	// rowPress is what a sidebar row's fill becomes while the pointer holds
+	// it.
+	rowPress = style.LightDark(style.RGBA(0, 0, 0, 0.08), style.RGBA(255, 255, 255, 0.10))
+)
 
 // mainSidebar lists where the app goes, and who is signed in, in the
 // column mainView wraps.
-func (a *app) mainSidebar(c *ui.Context) {
-	t := c.Theme()
+func (a *app) mainSidebar() {
+	c := ui.Current()
 	bar := c.TitleBar()
 	// The room the traffic lights take on macOS, before the header's own
 	// edge; the window controls elsewhere sit over the card's header.
-	lead := float32(6)
-	if !ownControls {
-		lead += bar.Left
+	lead := func() float32 {
+		if ownControls {
+			return 6
+		}
+		return 6 + bar.Get().Left
 	}
-	ui.Row(c).Height(topBar).Padding(0, 2, 0, lead).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Box(c).Size(30, 30).Radius(8).Background(ui.Hex("#ffffff")).Center().Children(func() {
+	ui.Row().Style(style.Height(topBar), style.Dynamic(func() style.Attr {
+		return style.Padding(0, 2, 0, lead())
+	}), style.Gap(10), style.Align(style.Center)).DragWindow().Children(func() {
+		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(8), style.Background(style.Hex("#ffffff")), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			if logo != nil {
-				ui.Image(c, logo).Size(26, 26)
+				ui.Image(logo).Style(style.Width(26), style.Height(26))
 			} else {
-				ui.Text(c, "I").FontSize(16).Bold().TextColor(t.Accent)
+				ui.Text("I").Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
 			}
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, "Immich Mygo").FontSize(14).FontWeight(600)
-			ui.Text(c, serverName(a.login.serverURL)).FontSize(11).TextColor(t.TextMuted).
-				SingleLine().Ellipsis("…")
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+			ui.Text("Immich Mygo").Style(style.FontSize(14), style.FontWeight(600))
+			ui.Text(serverName(a.login.serverURL)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 		})
-		a.iconButton(c, sidebarIcon, locales.AppHideSidebar(), a.toggleSidebar)
+		a.iconButton(sidebarIcon, locales.AppHideSidebar(), a.toggleSidebar)
 	})
-	ui.Column(c).Gap(2).Margin(8, 0, 0, 0).Children(func() {
-		a.sideSection(c, sectionPhotos, photosIcon)
-		a.sideSection(c, sectionFavorites, favoritesIcon)
-		a.sideSection(c, sectionAlbums, albumsIcon)
-		a.sideSection(c, sectionExplore, exploreIcon)
+	ui.Column().Style(style.Gap(2), style.Margin(8, 0, 0, 0)).Children(func() {
+		a.sideSection(sectionPhotos, photosIcon)
+		a.sideSection(sectionFavorites, favoritesIcon)
+		a.sideSection(sectionAlbums, albumsIcon)
+		a.sideSection(sectionExplore, exploreIcon)
 	})
-	ui.Spacer(c)
-	if a.login.storageErr != "" {
-		ui.Text(c, a.login.storageErr).FontSize(11).TextColor(t.Warning).
-			MaxWidth(220).Margin(0, 0, 8, 0)
-	}
-	a.sideUser(c)
+	ui.Spacer()
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.login.storageErr != ""
+	}, func() {
+		ui.Text(func() string {
+			a.rev.Get()
+			return a.login.storageErr
+		}).Style(style.FontSize(11), style.TextColor(style.Palette.Warning), style.MaxWidth(220), style.Margin(0, 0, 8, 0))
+	})
+	a.sideUser()
 }
 
 // sideSection is a row of the sidebar: a page of the app.
-func (a *app) sideSection(c *ui.Context, s section, icon *ui.SVG) {
-	t := c.Theme()
-	selected := a.main.section == s
-	row := ui.Row(c).Height(34).Padding(0, 10).Gap(9).Radius(7).AlignItems(ui.Center).Label(s.title())
-	switch {
-	case selected:
-		row.Background(cardFace(t)).Border(1, t.Border)
-	case row.Pressed():
-		row.Background(rowPress(t))
-	case row.Hovered():
-		row.Background(rowHover(t))
+func (a *app) sideSection(s section, icon *ui.SVG) {
+	selected := func() bool {
+		a.rev.Get()
+		return a.main.section == s
 	}
-	fg := t.TextMuted
-	if selected {
-		fg = t.Text
-	}
-	row.Children(func() {
-		iconFg := fg
-		if selected {
-			iconFg = t.Accent
+	ptr := newPointerState()
+	row := ui.Row().Style(style.Height(34), style.Padding(0, 10), style.Gap(9), style.Radius(7), style.Align(style.Center), style.Dynamic(func() style.Attr {
+		switch {
+		case selected():
+			return style.Of(style.Background(cardFace), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
+		case ptr.press.Get():
+			return style.Background(rowPress)
+		case ptr.hover.Get():
+			return style.Background(rowHover)
 		}
-		ui.Icon(c, icon).Size(15, 15).TextColor(iconFg)
-		ui.Text(c, s.title()).FontSize(13.5).TextColor(fg)
+		return style.Attr{}
+	})).Label(s.title())
+	trackPointer(row, ptr)
+	row.Children(func() {
+		ui.Icon(icon).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color {
+			if selected() {
+				return style.Palette.Accent
+			}
+			return style.Palette.TextMuted
+		}))
+		ui.Text(s.title()).Style(style.FontSize(13.5), style.TextColor(func() style.Color {
+			if selected() {
+				return style.Palette.Text
+			}
+			return style.Palette.TextMuted
+		}))
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.selectSection(s)
-	}
+	})
 }
 
 // sideUser shows who is signed in, and signs them out.
-func (a *app) sideUser(c *ui.Context) {
-	t := c.Theme()
+func (a *app) sideUser() {
 	name, email := locales.AppUserYou(), ""
 	if a.login.user != nil {
 		if a.login.user.Name != "" {
@@ -633,34 +727,33 @@ func (a *app) sideUser(c *ui.Context) {
 		}
 		email = a.login.user.Email
 	}
-	ui.Row(c).Height(42).Padding(0, 6).Gap(9).AlignItems(ui.Center).Children(func() {
-		avatar := ui.Box(c).Size(28, 28).Radius(14).Clip().Center()
-		if bm := a.main.avatar; bm != nil {
-			avatar.Children(func() {
-				ui.Image(c, bm).Fill().Fit(ui.Cover).Label(locales.AppAvatar())
+	ui.Row().Style(style.Height(42), style.Padding(0, 6), style.Gap(9), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(28), style.Height(28), style.Radius(14), style.Overflow(style.Clip), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return a.main.avatar != nil
+			}, func() {
+				ui.Image(a.main.avatar).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(locales.AppAvatar())
+			}, func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Text(initial(name, email)).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(style.Palette.AccentText))
+				})
 			})
-		} else {
-			avatar.Background(t.Accent).Children(func() {
-				ui.Text(c, initial(name, email)).FontSize(12).Bold().TextColor(t.AccentText)
-			})
-		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, name).FontSize(12.5).SingleLine().Ellipsis("…")
+		})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+			ui.Text(name).Style(style.FontSize(12.5), style.SingleLine(true), style.Ellipsis("…"))
 			if email != "" {
-				ui.Text(c, email).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+				ui.Text(email).Style(style.FontSize(10.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 			}
 		})
-		a.iconButton(c, settingsIcon, locales.CommonSettings(), a.openSettings)
-		b := ui.ButtonBase(c).Size(26, 26).Radius(6).Center().Label(locales.AppSignOut()).Tooltip(locales.AppSignOut())
-		if b.Pressed() {
-			b.Background(t.SurfacePressed)
-		} else if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		b.Children(func() { ui.Icon(c, signOutIcon).Size(15, 15).TextColor(t.TextMuted) })
-		if b.Clicked() {
+		a.iconButton(settingsIcon, locales.CommonSettings(), a.openSettings)
+		b := ui.ButtonBase().Style(style.Width(26), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(style.Palette.SurfaceHover)), style.Pressed(style.Background(style.Palette.SurfacePressed))).Label(locales.AppSignOut()).Tooltip(locales.AppSignOut())
+		b.Children(func() {
+			ui.Icon(signOutIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+		})
+		b.OnClick(func() {
 			a.signOut()
-		}
+		})
 	})
 }
 
@@ -672,113 +765,202 @@ func (a *app) sideUser(c *ui.Context) {
 // back to the grid and with the ways to take more photos, from the library
 // or from the disk, and the image page names its day, with the way back to
 // the timeline.
-func (a *app) cardHeader(c *ui.Context) {
-	t := c.Theme()
-	p := a.main.sidebarProgress
-	pad := 18 + 34*(1-p)
-	viewer := a.main.viewer
-	viewerOpen := viewer != nil
-	resultsOpen := !viewerOpen && a.main.results.open
-	album := a.main.albumOpen
-	albumOpen := !viewerOpen && !resultsOpen && a.main.section == sectionAlbums && album != nil
-	h := ui.Row(c).Height(headerH).Shrink(0).Padding(0, 12, 0, pad).Gap(8).AlignItems(ui.Center).DragWindow()
-	var taskAnchor ui.Element
+func (a *app) cardHeader() {
+	pad := func() float32 {
+		return 18 + 34*(1-a.main.sidebarAnim.Get())
+	}
+	h := ui.Row().Style(style.Height(headerH), style.NoShrink(true), style.Dynamic(func() style.Attr {
+		return style.Padding(0, 12, 0, pad())
+	}), style.Gap(8), style.Align(style.Center)).DragWindow()
 	h.Children(func() {
-		if p < 0.5 {
-			ui.Row(c).Absolute().Left(6).Top(0).Bottom(0).AlignItems(ui.Center).
-				Opacity(1 - 2*p).Children(func() {
-				a.iconButton(c, sidebarIcon, locales.AppShowSidebar(), a.toggleSidebar)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.main.sidebarAnim.Get() < 0.5
+		}, func() {
+			ui.Row().Style(style.Position(style.Absolute), style.Left(6), style.Top(0), style.Bottom(0), style.Align(style.Center), style.Opacity(func() float32 {
+				return max(0, 1-2*a.main.sidebarAnim.Get())
+			})).Children(func() {
+				a.iconButton(sidebarIcon, locales.AppShowSidebar(), a.toggleSidebar)
 			})
-		}
-		title := a.main.section.title()
-		var week, count string
-		pickerOpen := a.pickingForAlbum()
-		switch {
-		case pickerOpen:
-			a.iconButton(c, backIcon, locales.AppCancelAdd(), a.cancelAlbumPick)
-			title = locales.AppPickPhotos()
-		case viewerOpen:
-			back := locales.AppBackTimeline()
-			if viewer.feed == &a.main.results.feed {
-				back = locales.AppBackResults()
-			}
-			a.iconButton(c, backIcon, back, a.closeViewer)
-			title, week = a.viewerCaption()
-			count = a.viewerCounter()
-		case albumOpen:
-			back := locales.AppBackAlbum()
-			if a.main.albumBack != nil {
-				back = locales.AppBackPhoto()
-			}
-			a.iconButton(c, backIcon, back, a.closeAlbum)
-			title = album.Name
-			if n := a.albumCount(); n > 0 {
-				count = locales.CountItems(n)
-			}
-		case resultsOpen:
-			a.iconButton(c, backIcon, locales.AppBack(), a.closeSearch)
-			title = locales.CommonSearch()
-			if n := a.main.results.total; n > 0 {
-				count = locales.CountItems(n)
-			}
-		case a.main.section == sectionExplore && a.main.explore.open != exploreHome:
-			a.iconButton(c, backIcon, locales.AppBackExplore(), a.closeExplorePage)
-			switch a.main.explore.open {
-			case exploreOpenPeople:
-				title = locales.CommonPeople()
-				if people := &a.main.people; people.loaded && len(people.people) > 0 {
-					count = locales.CountPersons(len(people.people))
-				}
-			case exploreOpenMemories:
-				title = locales.ExploreOnThisDay()
-				if ex := &a.main.explore; ex.loaded && ex.total > 0 {
-					count = locales.CountMemories(ex.total)
-				}
-			}
-		}
-		ui.Text(c, title).FontSize(15).FontWeight(600).
-			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		if week != "" {
-			ui.Text(c, week).FontSize(11.5).TextColor(t.TextMuted)
-		}
-		if count != "" {
-			ui.Text(c, count).FontSize(11.5).TextColor(t.TextMuted)
-		}
-		if len(a.main.upload.files) > 0 {
-			taskAnchor = a.uploadStatusButton(c)
-		}
-		if a.refreshing() {
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.headerBackLabel() != ""
+		}, func() {
+			back := a.iconButton(backIcon, locales.AppBack(), a.headerBackAction)
+			back.Label(func() string {
+				a.rev.Get()
+				return a.headerBackLabel()
+			})
+			back.Tooltip(func() string {
+				a.rev.Get()
+				return a.headerBackLabel()
+			})
+		})
+		ui.Text(func() string {
+			a.rev.Get()
+			title, _, _ := a.headerText()
+			return title
+		}).Style(style.FontSize(15), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+		ui.Show(func() bool {
+			a.rev.Get()
+			_, week, _ := a.headerText()
+			return week != ""
+		}, func() {
+			ui.Text(func() string {
+				a.rev.Get()
+				_, week, _ := a.headerText()
+				return week
+			}).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			_, _, count := a.headerText()
+			return count != ""
+		}, func() {
+			ui.Text(func() string {
+				a.rev.Get()
+				_, _, count := a.headerText()
+				return count
+			}).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+		})
+		// The button stays, hidden while no task is there, so that the
+		// task list it anchors is made once with the header.
+		a.uploadStatusButton()
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.refreshing()
+		}, func() {
 			// The page loads: the body keeps what it showed or shows
 			// its own loading state, and the title bar tells it too.
-			loading.BouncingDots(c, loading.Options{Size: 12, Color: t.TextMuted}).
+			loading.BouncingDots(loading.Options{Size: 12, Color: style.Palette.TextMuted}).
 				Label(locales.AppRefreshing())
-		}
-		ui.Spacer(c)
-		if albumOpen && !pickerOpen {
+		})
+		ui.Spacer()
+		ui.Show(func() bool {
+			a.rev.Get()
+			return !a.pickingForAlbum() && a.main.section == sectionAlbums &&
+				a.main.albumOpen != nil && a.main.viewer == nil && !a.main.results.open
+		}, func() {
 			// An open album takes more photos: from the library, chosen on
 			// its own timeline, and from the disk.
-			a.iconButton(c, addPhotosIcon, locales.AppAddPhotos(), func() { a.beginAlbumAdd(album) })
-			a.iconButton(c, uploadIcon, locales.AppUploadPhotos(), func() { a.beginAlbumUpload(album) })
-		}
-		if !pickerOpen {
-			if a.main.section == sectionExplore && a.main.explore.open == exploreOpenMemories {
-				a.memoriesFilterControl(c)
-			}
-			a.searchControl(c)
-		}
-		if viewerOpen {
-			a.favoriteButton(c, viewer)
-			a.detailsButton(c, viewer.showDetails)
-		} else if !pickerOpen && a.timelineShown() {
-			a.selectButton(c)
-		}
+			a.iconButton(addPhotosIcon, locales.AppAddPhotos(), func() { a.beginAlbumAdd(a.main.albumOpen) })
+			a.iconButton(uploadIcon, locales.AppUploadPhotos(), func() { a.beginAlbumUpload(a.main.albumOpen) })
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return !a.pickingForAlbum()
+		}, func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return a.main.section == sectionExplore && a.main.explore.open == exploreOpenMemories
+			}, func() {
+				a.memoriesFilterControl()
+			})
+			a.searchControl()
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.main.viewer != nil && !a.pickingForAlbum()
+		}, func() {
+			ui.DynamicOn(func() *viewer {
+				a.rev.Get()
+				return a.main.viewer
+			}, func(v *viewer) {
+				if v != nil {
+					a.favoriteButton(v)
+					a.detailsButton(v)
+				}
+			})
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.main.viewer == nil && !a.pickingForAlbum() && a.timelineShown()
+		}, func() {
+			a.selectButton()
+		})
 		if ownControls {
-			ui.Box(c).Width(controlsW + 6)
+			ui.Box().Style(style.Width(controlsW + 6))
 		}
 	})
-	// The task list floats over the window, below the button that shows
-	// and hides it.
-	a.uploadTasks(c, taskAnchor)
+}
+
+// headerBackLabel names what the header's back button goes back to, and ""
+// while the card has no way back.
+func (a *app) headerBackLabel() string {
+	switch {
+	case a.pickingForAlbum():
+		return locales.AppCancelAdd()
+	case a.main.viewer != nil:
+		if a.main.viewer.feed == &a.main.results.feed {
+			return locales.AppBackResults()
+		}
+		return locales.AppBackTimeline()
+	case a.main.results.open:
+		return locales.AppBack()
+	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
+		if a.main.albumBack != nil {
+			return locales.AppBackPhoto()
+		}
+		return locales.AppBackAlbum()
+	case a.main.section == sectionExplore && a.main.explore.open != exploreHome:
+		return locales.AppBackExplore()
+	}
+	return ""
+}
+
+// headerBackAction goes back from what the card shows, as the header's
+// back button says.
+func (a *app) headerBackAction() {
+	switch {
+	case a.pickingForAlbum():
+		a.cancelAlbumPick()
+	case a.main.viewer != nil:
+		a.closeViewer()
+	case a.main.results.open:
+		a.closeSearch()
+	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
+		a.closeAlbum()
+	case a.main.section == sectionExplore && a.main.explore.open != exploreHome:
+		a.closeExplorePage()
+	}
+}
+
+// headerText is what the header names: the section, or what stands in
+// place of it, with the week and the count beside it.
+func (a *app) headerText() (title, week, count string) {
+	title = a.main.section.title()
+	switch {
+	case a.pickingForAlbum():
+		title = locales.AppPickPhotos()
+	case a.main.viewer != nil:
+		title, week = a.viewerCaption()
+		count = a.viewerCounter()
+	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
+		title = a.main.albumOpen.Name
+		if n := a.albumCount(); n > 0 {
+			count = locales.CountItems(n)
+		}
+	case a.main.results.open:
+		title = locales.CommonSearch()
+		if n := a.main.results.total; n > 0 {
+			count = locales.CountItems(n)
+		}
+	case a.main.section == sectionExplore && a.main.explore.open != exploreHome:
+		switch a.main.explore.open {
+		case exploreOpenPeople:
+			title = locales.CommonPeople()
+			if people := &a.main.people; people.loaded && len(people.people) > 0 {
+				count = locales.CountPersons(len(people.people))
+			}
+		case exploreOpenMemories:
+			title = locales.ExploreOnThisDay()
+			if ex := &a.main.explore; ex.loaded && ex.total > 0 {
+				count = locales.CountMemories(ex.total)
+			}
+		}
+	}
+	return title, week, count
 }
 
 // refreshing tells that the page the title bar names is loading: its old
@@ -798,49 +980,85 @@ func (a *app) refreshing() bool {
 
 // uploadStatusButton is the title bar's way into the upload tasks: it
 // counts the files and tells while they are on their way, and shows or
-// hides their list. It exists only while there are tasks.
-func (a *app) uploadStatusButton(c *ui.Context) ui.Element {
-	t := c.Theme()
+// hides their list. It shows only while there are tasks, and the list
+// floats below it.
+func (a *app) uploadStatusButton() ui.Element {
 	u := &a.main.upload
-	tip := locales.AppShowTaskList()
-	if u.open {
+	b := ui.ButtonBase().Key("upload-tasks-button").Style(style.Height(22), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed)),
+		style.Dynamic(func() style.Attr {
+			if u.open.Get() {
+				return style.Background(style.Palette.SurfaceHover)
+			}
+			return style.Attr{}
+		})).Hidden(func() bool {
+		a.rev.Get()
+		return len(u.files) == 0
+	})
+	b.Label(func() string {
+		a.rev.Get()
+		words, tip := a.uploadStatusWords()
+		return locales.LabelWithTip(words, tip)
+	})
+	b.Tooltip(func() string {
+		a.rev.Get()
+		_, tip := a.uploadStatusWords()
+		return tip
+	})
+	b.Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return u.busy
+		}, func() {
+			ui.Spinner().Style(style.Width(11), style.Height(11)).Label(locales.UploadUploading())
+		}, func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return u.summaryErr
+			}, func() {
+				ui.Icon(errorIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.Danger))
+			}, func() {
+				ui.Show(func() bool {
+					a.rev.Get()
+					return u.summaryWarn
+				}, func() {
+					ui.Icon(errorIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.Warning))
+				}, func() {
+					ui.Icon(uploadIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.TextMuted))
+				})
+			})
+		})
+		ui.Text(func() string {
+			a.rev.Get()
+			words, _ := a.uploadStatusWords()
+			return words
+		}).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+	})
+	b.OnClick(func() {
+		u.open.Set(!u.open.Peek())
+		a.changed()
+	})
+	a.uploadTasks(b)
+	return b
+}
+
+// uploadStatusWords are what the title bar's tasks button says, and its
+// tooltip.
+func (a *app) uploadStatusWords() (words, tip string) {
+	u := &a.main.upload
+	tip = locales.AppShowTaskList()
+	if u.open.Get() {
 		tip = locales.AppHideTaskList()
 	}
-	words := locales.UploadTaskCount(len(u.files))
+	words = locales.UploadTaskCount(len(u.files))
 	switch {
 	case u.adding:
 		words = locales.AddingToAlbum()
 	case u.busy:
 		words = locales.UploadProgressCount(u.done, u.total)
 	}
-	b := ui.ButtonBase(c.Key("upload-tasks-button")).Height(22).
-		Padding(0, 6).Gap(6).Radius(6).Label(locales.LabelWithTip(words, tip)).Tooltip(tip)
-	b.AlignItems(ui.Center)
-	switch {
-	case b.Pressed():
-		b.Background(t.SurfacePressed)
-	case u.open:
-		b.Background(t.SurfaceHover)
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
-	}
-	b.Children(func() {
-		switch {
-		case u.busy:
-			ui.Spinner(c).Size(11, 11).Label(locales.UploadUploading())
-		case u.summaryErr:
-			ui.Icon(c, errorIcon).Size(12, 12).TextColor(t.Danger)
-		case u.summaryWarn:
-			ui.Icon(c, errorIcon).Size(12, 12).TextColor(t.Warning)
-		default:
-			ui.Icon(c, uploadIcon).Size(12, 12).TextColor(t.TextMuted)
-		}
-		ui.Text(c, words).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
-	})
-	if b.Clicked() {
-		u.open = !u.open
-	}
-	return b
+	return words, tip
 }
 
 // albumCount is how many assets the open album holds: what the grid knew
@@ -866,18 +1084,16 @@ func (a *app) toggleSidebar() {
 }
 
 // iconButton is a quiet square button with an icon, as in a toolbar.
-func (a *app) iconButton(c *ui.Context, icon *ui.SVG, label string, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label)
-	if b.Pressed() {
-		b.Background(t.SurfacePressed)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	b.Children(func() { ui.Icon(c, icon).Size(15, 15).TextColor(t.TextMuted) })
-	if b.Clicked() {
+func (a *app) iconButton(icon *ui.SVG, label string, fn func()) ui.Element {
+	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed))).Label(label).Tooltip(label)
+	b.Children(func() {
+		ui.Icon(icon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+	})
+	b.OnClick(func() {
 		fn()
-	}
+	})
 	return b
 }
 
@@ -902,153 +1118,183 @@ func (a *app) timelineShown() bool {
 // selectButton is the header's way into the timeline's selection, and out
 // of it: once it is on, the button shows the accent of the choice and a
 // check.
-func (a *app) selectButton(c *ui.Context) {
-	t := c.Theme()
-	if !a.main.selection.on {
-		a.iconButton(c, selectIcon, locales.AppPickPhotos(), a.beginSelect)
-		return
-	}
-	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(locales.AppDoneSelecting()).Tooltip(locales.AppDoneSelecting())
-	switch {
-	case b.Pressed():
-		b.Background(t.Accent.Alpha(0.26))
-	case b.Hovered():
-		b.Background(t.Accent.Alpha(0.2))
-	default:
-		b.Background(t.Accent.Alpha(0.14))
-	}
-	b.Children(func() { ui.Icon(c, checkIcon).Size(15, 15).TextColor(t.Accent) })
-	if b.Clicked() {
-		a.endSelectShown()
-	}
+func (a *app) selectButton() {
+	ui.Show(func() bool {
+		a.rev.Get()
+		return !a.main.selection.on
+	}, func() {
+		a.iconButton(selectIcon, locales.AppPickPhotos(), a.beginSelect)
+	}, func() {
+		b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+			style.Background(style.Palette.Accent.Alpha(0.14)),
+			style.Hover(style.Background(style.Palette.Accent.Alpha(0.2))),
+			style.Pressed(style.Background(style.Palette.Accent.Alpha(0.26)))).Label(locales.AppDoneSelecting()).Tooltip(locales.AppDoneSelecting())
+		b.Children(func() {
+			ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Accent))
+		})
+		b.OnClick(func() {
+			a.endSelectShown()
+		})
+	})
 }
 
 // windowControls are the window's minimize, maximize and close buttons,
 // which the hidden title bar leaves the view to draw (ownControls), as
 // kero draws its own: over the card's header in the main view, and at the
 // login window's top right. The settings window draws them too.
-func (a *app) windowControls(c *ui.Context, win *mygo.Window) {
+func (a *app) windowControls(win *mygo.Window) {
 	if !ownControls {
 		return
 	}
-	t := c.Theme()
 	top, right := float32(barMid-13), float32(18)
 	if win == a.win && a.login.stage != stageSignedIn {
 		top, right = 10, 10
 	}
-	ui.Row(c).Absolute().Right(right).Top(top).Gap(2).AlignItems(ui.Center).DragWindow().Children(func() {
-		a.controlButtons(c, t, win)
+	ui.Row().Style(style.Position(style.Absolute), style.Right(right), style.Top(top), style.Gap(2), style.Align(style.Center)).DragWindow().Children(func() {
+		a.controlButtons(win)
 	})
 }
 
 // controlButtons are the window controls' three buttons.
-func (a *app) controlButtons(c *ui.Context, t *ui.Theme, win *mygo.Window) {
-	minimize := a.controlButton(c, t, minimizeIcon, locales.AppMinimize())
-	if minimize.Clicked() && win != nil {
-		win.Minimize()
-	}
-
-	maximized := win != nil && win.IsMaximized()
-	icon, label := maximizeIcon, locales.AppMaximize()
-	if maximized {
-		icon, label = restoreIcon, locales.AppRestore()
-	}
-	maximize := a.controlButton(c, t, icon, label)
-	// The system's maximize button for the pointer, which brings Windows
-	// 11's snap layouts as it rests there.
-	maximize.MaximizeButton()
-	if maximize.Clicked() && win != nil {
-		if maximized {
-			win.Unmaximize()
-		} else {
-			win.Maximize()
+func (a *app) controlButtons(win *mygo.Window) {
+	minimize := a.controlButton(minimizeIcon, locales.AppMinimize())
+	minimize.OnClick(func() {
+		if win != nil {
+			win.Minimize()
 		}
-	}
+	})
 
-	close := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(locales.AppCloseWindow()).Tooltip(locales.AppCloseWindow())
-	fg := t.TextMuted
-	if close.Hovered() || close.Pressed() {
-		close.Background(t.Danger)
-		fg = ui.Hex("#ffffff")
+	maximized := ui.NewSignal(win != nil && win.IsMaximized())
+	if win != nil {
+		win.OnMaximize(func() { maximized.Set(true) })
+		win.OnUnmaximize(func() { maximized.Set(false) })
 	}
-	close.Children(func() { ui.Icon(c, closeIcon).Size(15, 15).TextColor(fg) })
-	if close.Clicked() && win != nil {
-		win.Close()
-	}
+	ui.Show(maximized.Get, func() {
+		restore := a.controlButton(restoreIcon, locales.AppRestore())
+		// The system's maximize button for the pointer, which brings
+		// Windows 11's snap layouts as it rests there.
+		restore.MaximizeButton()
+		restore.OnClick(func() {
+			if win != nil {
+				win.Unmaximize()
+			}
+		})
+	}, func() {
+		maximize := a.controlButton(maximizeIcon, locales.AppMaximize())
+		maximize.MaximizeButton()
+		maximize.OnClick(func() {
+			if win != nil {
+				win.Maximize()
+			}
+		})
+	})
+
+	close := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.TextColor(style.Palette.TextMuted),
+		style.Hover(style.Background(style.Palette.Danger), style.TextColor(style.Hex("#ffffff"))),
+		style.Pressed(style.Background(style.Palette.Danger), style.TextColor(style.Hex("#ffffff")))).Label(locales.AppCloseWindow()).Tooltip(locales.AppCloseWindow())
+	close.Children(func() {
+		ui.Icon(closeIcon).Style(style.Width(15), style.Height(15))
+	})
+	close.OnClick(func() {
+		if win != nil {
+			win.Close()
+		}
+	})
 }
 
 // searchControl is the header's search button: clicking the magnifying
 // glass expands it into a search field, which closes when it loses the
 // focus while empty; once widened, the field opens a panel of filter
 // conditions beneath itself.
-func (a *app) searchControl(c *ui.Context) {
+func (a *app) searchControl() {
 	s := &a.main.search
-	t := c.Theme()
-	row := ui.Row(c.Key("header-search")).Height(28).Shrink(0).
-		ClipX().AlignItems(ui.Center)
-	progress := row.AnimateTo("expanded", b2f(s.open), searchMotion)
-	row.Width(28 + (searchWidth-28)*progress).Children(func() {
-		if !s.open && progress < 0.01 {
-			b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().
-				Label(locales.CommonSearch()).Tooltip(locales.AppSearchPhotos())
-			if b.Pressed() {
-				b.Background(t.SurfacePressed)
-			} else if b.Hovered() {
-				b.Background(t.SurfaceHover)
+	progress := ui.AnimateTo(func() float32 { return b2f(s.open.Get()) }, searchMotion)
+	row := ui.Row().Key("header-search").Style(style.Height(28), style.NoShrink(true), style.Overflow(style.ClipX), style.Align(style.Center), style.Width(func() style.Length {
+		return style.Length(28 + (searchWidth-28)*progress.Get())
+	}))
+	row.Children(func() {
+		ui.Show(func() bool {
+			return s.open.Get() || progress.Get() >= 0.01
+		}, func() {
+			field := ui.SearchField(s.query).
+				Placeholder(locales.AppSearchPhotos())
+			// The field takes the focus as it appears, which the click
+			// asked for.
+			if s.focusPending {
+				field.AutoFocus()
+				s.focusPending = false
 			}
-			b.Children(func() {
-				ui.Icon(c, searchIcon).Size(15, 15).TextColor(t.TextMuted)
+			field.OnSubmit(func() {
+				a.runSearch()
 			})
-			if b.Clicked() {
-				s.open = true
+			field.OnFocus(func(in bool) {
+				if in {
+					s.focused = true
+				}
+			})
+			// It closes when it loses the focus while empty, unless the
+			// filter panel or the results keep it.
+			field.OnFocusLeave(func() {
+				if strings.TrimSpace(s.query.Peek()) == "" && !s.filtersOpen.Peek() && !a.main.results.open {
+					s.open.Set(false)
+					s.focused = false
+				}
+			})
+			// The results keep the field, and a press in it brings the
+			// filter conditions back, as the search bar of a page offers
+			// them.
+			field.OnPressInside(func() {
+				if a.main.results.open && !s.filtersOpen.Peek() {
+					s.filtersOpen.Set(true)
+					s.filtersShown = true
+					s.filtersGrown = false
+				}
+			})
+			field.Key("header-search-field").Style(style.Grow(1), style.MinWidth(0), style.Radius(14)).Label(locales.AppSearchPhotos())
+		}, func() {
+			b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Pressed(style.Background(style.Palette.SurfacePressed))).
+				Label(locales.CommonSearch()).Tooltip(locales.AppSearchPhotos())
+			b.Children(func() {
+				ui.Icon(searchIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+			})
+			b.OnClick(func() {
+				s.open.Set(true)
 				s.focusPending = true
 				s.focused = false
-			}
-			return
-		}
-		field := ui.SearchField(c.Key("header-search-field"), &s.query).Grow(1).MinWidth(0).
-			Placeholder(locales.AppSearchPhotos()).Label(locales.AppSearchPhotos()).Radius(14)
-		// The field asks for the focus each frame until it has it: the
-		// frames before the click's own rebuild may build it before it
-		// exists to take it.
-		if s.focusPending {
-			if field.Focused() {
-				s.focusPending = false
-			} else {
-				field.Focus()
-			}
-		}
-		focused := field.Focused()
-		if focused {
-			s.focused = true
-		}
-		if strings.TrimSpace(s.query) == "" && s.focused && !focused && !s.filtersOpen &&
-			!a.main.results.open {
-			s.open = false
-			s.focused = false
-		}
-		// The results keep the field, and a press in it brings the filter
-		// conditions back, as the search bar of a page offers them.
-		if a.main.results.open && !s.filtersOpen && field.PressedInside() {
-			s.filtersOpen = true
+			})
+		})
+	})
+	// The filter panel comes once the field has widened, and grows
+	// downward from its first frame. A search submitted from the panel
+	// leaves it closed for the rest of this widening.
+	ui.Watch(func() bool {
+		open := s.open.Get()
+		p := progress.Get()
+		return open && !s.filtersOpen.Peek() && !s.filtersShown && p > 0.999
+	}, func(due, _ bool) {
+		if due {
+			s.filtersOpen.Set(true)
 			s.filtersShown = true
 			s.filtersGrown = false
-			c.After(0)
-		}
-		if field.Submitted() {
-			a.runSearch()
 		}
 	})
-	// The filter panel comes once the field has widened, and grows downward
-	// from its first frame. A search submitted from the panel leaves it
-	// closed for the rest of this widening.
-	if !s.open {
-		s.filtersOpen = false
-		s.filtersShown = false
-		s.albumPicker = false
-		s.albumQuery = ""
-		s.albumSearchPending = false
-	} else {
+	// Closing the search puts the panel and the pickers away, and the
+	// albums the picker offers are asked for the first time it opens.
+	ui.Watch(s.open.Get, func(open, _ bool) {
+		if !open {
+			s.filtersOpen.Set(false)
+			s.filtersShown = false
+			s.albumPicker.Set(false)
+			s.albumQuery.Set("")
+			s.albumSearchPending = false
+			s.personPicker.Set(false)
+			s.personQuery.Set("")
+			s.personSearchPending = false
+			return
+		}
 		if !s.albumsTried {
 			s.albumsTried = true
 			// The picker shares the albums of the grid, covers and all.
@@ -1056,120 +1302,121 @@ func (a *app) searchControl(c *ui.Context) {
 				a.loadAlbums(f)
 			}
 		}
-		if !s.filtersOpen && !s.filtersShown && progress > 0.999 {
-			s.filtersOpen = true
-			s.filtersShown = true
-			s.filtersGrown = false
-			c.After(0)
-		}
-	}
-	a.searchFilters(c, row)
+	})
+	a.searchFilters(row)
 }
 
 // searchFilters is the panel of filter conditions below the search field. It
 // opens once the field has widened, grows downward, and closes when pressed
 // outside or dismissed with Escape: with the whole search, unless the
 // results keep the field.
-func (a *app) searchFilters(c *ui.Context, anchor ui.Element) {
+func (a *app) searchFilters(anchor ui.Element) {
 	s := &a.main.search
-	if !s.filtersOpen {
-		return
-	}
-	t := c.Theme()
-	panel := ui.PopoverBase(c, anchor, &s.filtersOpen, func(panel ui.Element) {
-		target := float32(0)
-		if s.filtersGrown {
-			target = searchFiltersH
+	ui.PopoverBase(anchor, s.filtersOpen, func(panel ui.Element) {
+		h := ui.NewAnimated(float32(0), searchMotion)
+		target := func() float32 {
 			switch {
-			case s.albumPicker:
-				target = searchPickerH
-			case s.personPicker:
-				target = searchPeoplePickerH
+			case s.albumPicker.Get():
+				return searchPickerH
+			case s.personPicker.Get():
+				return searchPeoplePickerH
 			}
+			return searchFiltersH
 		}
-		h := panel.AnimateTo("grow", target, searchMotion)
-		panel.AttachTo(anchor, ui.AnchorBottomRight, ui.AnchorTopRight).
-			Margin(6, 0, 0, 0).Width(searchWidth).Height(h).Clip().
-			Radius(16).Material(glass.Glass{})
+		// The panel grows from the field downward once it is up.
+		ui.Current().After(0, func() { h.Set(target()) })
+		ui.Watch(func() int {
+			switch {
+			case s.albumPicker.Get():
+				return 1
+			case s.personPicker.Get():
+				return 2
+			}
+			return 0
+		}, func(_, _ int) { h.Set(target()) })
+		panel.Style(style.Margin(6, 0, 0, 0), style.Width(searchWidth), style.Height(func() float32 {
+			return h.Get()
+		}), style.Overflow(style.Clip), style.Radius(16)).Material(glass.Glass{})
 		panel.Children(func() {
-			if s.albumPicker {
-				a.searchAlbumPicker(c)
-				return
-			}
-			if s.personPicker {
-				a.searchPersonPicker(c)
-				return
-			}
-			ui.Column(c).Gap(10).Padding(12).Children(func() {
-				ui.Row(c).Height(18).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, locales.SearchFilters()).FontSize(13).FontWeight(600).TextColor(t.Text)
-					ui.Spacer(c)
-					a.clearFiltersButton(c)
-				})
-				a.searchModeRow(c)
-				a.searchFilterRow(c, locales.SearchType(), &s.mediaType, locales.CommonAll(), locales.CommonPhotos(), locales.CommonVideos())
-				a.searchFilterRow(c, locales.SearchFavorite(), &s.favorite, locales.CommonAll(), locales.SearchFavorited(), locales.SearchNotFavorited())
-				a.searchPersonRow(c)
-				a.searchAlbumRow(c)
-				empty := strings.TrimSpace(s.query) == "" && s.mediaType == 0 && s.favorite == 0 &&
-					len(s.albumIDs) == 0 && !s.noAlbum && len(s.personIDs) == 0
-				ui.Row(c).Height(30).Children(func() {
-					ui.PrimaryButton(c, locales.CommonSearch()).Fill().Disabled(empty).OnClick(a.runSearch)
+			ui.Show(s.albumPicker.Get, func() {
+				a.searchAlbumPicker()
+			}, func() {
+				ui.Show(s.personPicker.Get, func() {
+					a.searchPersonPicker()
+				}, func() {
+					ui.Column().Style(style.Gap(10), style.Padding(12)).Children(func() {
+						ui.Row().Style(style.Height(18), style.Align(style.Center)).Children(func() {
+							ui.Text(locales.SearchFilters()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(style.Palette.Text))
+							ui.Spacer()
+							a.clearFiltersButton()
+						})
+						a.searchModeRow()
+						a.searchFilterRow(locales.SearchType(), s.mediaType, locales.CommonAll(), locales.CommonPhotos(), locales.CommonVideos())
+						a.searchFilterRow(locales.SearchFavorite(), s.favorite, locales.CommonAll(), locales.SearchFavorited(), locales.SearchNotFavorited())
+						a.searchPersonRow()
+						a.searchAlbumRow()
+						ui.Row().Style(style.Height(30)).Children(func() {
+							ui.PrimaryButton(locales.CommonSearch()).Style(style.Width(style.Fill), style.Height(style.Fill)).Disabled(func() bool {
+								a.rev.Get()
+								return strings.TrimSpace(s.query.Get()) == "" && s.mediaType.Get() == 0 && s.favorite.Get() == 0 &&
+									len(s.albumIDs) == 0 && !s.noAlbum && len(s.personIDs) == 0
+							}).OnClick(a.runSearch)
+						})
+					})
 				})
 			})
 		})
-		if !s.filtersGrown {
-			s.filtersGrown = true
-			c.After(0)
+	}, ui.Placement{Side: ui.SideBottom, Align: style.End, Offset: 6})
+	// A panel put away, by a press outside or Escape, leaves the pickers
+	// and what they asked for behind; the results keep the search field,
+	// which the page's back button closes instead.
+	ui.Watch(s.filtersOpen.Get, func(open, _ bool) {
+		if open {
+			return
 		}
-	})
-	if panel.Dismissed() {
-		s.filtersOpen = false
-		s.albumPicker = false
-		s.albumQuery = ""
+		s.albumPicker.Set(false)
+		s.albumQuery.Set("")
 		s.albumSearchPending = false
-		s.personPicker = false
-		s.personQuery = ""
+		s.personPicker.Set(false)
+		s.personQuery.Set("")
 		s.personSearchPending = false
-		// The results keep the search field, which the page's back button
-		// closes instead.
 		if !a.main.results.open {
-			s.open = false
+			s.open.Set(false)
 			s.focused = false
 			s.focusPending = false
 		}
-	}
+	})
 }
 
 // searchFilterRow is one filter condition: its name, and the choices.
-func (a *app) searchFilterRow(c *ui.Context, label string, selected *int, choices ...string) {
-	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
-		a.glassRowLabel(c, label)
-		glassSegmented(c, selected, choices...).Grow(1).MinWidth(0).
+func (a *app) searchFilterRow(label string, selected *ui.Signal[int], choices ...string) {
+	ui.Row().Style(style.Height(28), style.Align(style.Center), style.Gap(8)).Children(func() {
+		a.glassRowLabel(label)
+		glassSegmented(selected, choices...).Style(style.Grow(1), style.MinWidth(0)).
 			Label(locales.SearchFilterBy(label))
 	})
 }
 
 // searchModeRow is the way the words are searched: by the meaning of the
 // images, by their file names, or by the text OCR read of them.
-func (a *app) searchModeRow(c *ui.Context) {
+func (a *app) searchModeRow() {
 	s := &a.main.search
-	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
-		a.glassRowLabel(c, locales.SearchMethod())
-		seg := glassSegmented(c, &s.mode, locales.SearchSmart(), locales.SearchFilename(), locales.SearchOCR()).Grow(1).MinWidth(0).
+	ui.Row().Style(style.Height(28), style.Align(style.Center), style.Gap(8)).Children(func() {
+		a.glassRowLabel(locales.SearchMethod())
+		seg := glassSegmented(s.mode, locales.SearchSmart(), locales.SearchFilename(), locales.SearchOCR()).Style(style.Grow(1), style.MinWidth(0)).
 			Label(locales.SearchChooseMethod())
-		if seg.Changed() {
+		seg.OnChange(func() {
 			s.modeChosen = true
-		}
+		})
 	})
 }
 
 // searchAlbumRow is the album filter: any album, any of the albums, or the
 // assets that no album holds.
-func (a *app) searchAlbumRow(c *ui.Context) {
-	ui.Row(c.Key("search-albums")).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
-		a.glassRowLabel(c, locales.SearchAlbum())
-		a.searchAlbumSelect(c)
+func (a *app) searchAlbumRow() {
+	ui.Row().Key("search-albums").Style(style.Height(28), style.Align(style.Center), style.Gap(8)).Children(func() {
+		a.glassRowLabel(locales.SearchAlbum())
+		a.searchAlbumSelect()
 	})
 }
 
@@ -1177,50 +1424,48 @@ func (a *app) searchAlbumRow(c *ui.Context) {
 // assets that no album holds, or the way into the picker. It is on the
 // glass as the segmented controls are: a faint well for the trigger, and a
 // pill for the option under the pointer or the keys.
-func (a *app) searchAlbumSelect(c *ui.Context) {
+func (a *app) searchAlbumSelect() {
 	s := &a.main.search
-	t := c.Theme()
-	well, pill, _, hover, press := glassControlFaces(t)
-	sel := ui.SelectBase(c, &s.albumPick)
-	trigger := sel.Trigger.Height(28).Padding(0, 10).Radius(t.Space(2)).
-		Grow(1).MinWidth(0).Background(well).Label(locales.SearchFilterByAlbum())
-	if trigger.Pressed() {
-		trigger.Background(press)
-	} else if trigger.Hovered() {
-		trigger.Background(hover)
-	}
+	well, pill, _, hover, press := glassControlFaces()
+	sel := ui.SelectBase(s.albumPick)
+	trigger := sel.Trigger.Style(style.Height(28), style.Padding(0, 10), style.Radius(6),
+		style.Grow(1), style.MinWidth(0), style.Background(well),
+		style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(locales.SearchFilterByAlbum())
 	trigger.Children(func() {
-		ui.Text(c, a.searchAlbumLabel()).SingleLine().FontSize(13.5).TextColor(t.Text)
-		ui.Spacer(c)
-		ui.Icon(c, chevronDownIcon).Size(12, 12).TextColor(t.Text.Alpha(0.6))
+		ui.Text(func() string {
+			a.rev.Get()
+			return a.searchAlbumLabel()
+		}).Style(style.SingleLine(true), style.FontSize(13.5), style.TextColor(style.Palette.Text))
+		ui.Spacer()
+		ui.Icon(chevronDownIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.Text.Alpha(0.6)))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Height(3*27 + 8).Radius(12).Clip().Material(glass.Glass{}).
-			Children(func() {
-				ui.Column(c).Gap(1).FillWidth().Children(func() {
-					a.searchAlbumItem(c, sel, "", locales.CommonAll(), pill)
-					a.searchAlbumItem(c, sel, searchNoAlbum, locales.SearchNoAlbum(), pill)
-					a.searchAlbumItem(c, sel, searchPickAlbum, locales.SearchChooseAlbum(), pill)
-				})
-			})
+		panel.Style(style.Padding(4), style.Height(3*27+8), style.Radius(12), style.Overflow(style.Clip)).Material(glass.Glass{})
+		ui.Column().Style(style.Gap(1), style.Width(style.Fill)).Children(func() {
+			a.searchAlbumItem(sel, "", locales.CommonAll(), pill)
+			a.searchAlbumItem(sel, searchNoAlbum, locales.SearchNoAlbum(), pill)
+			a.searchAlbumItem(sel, searchPickAlbum, locales.SearchChooseAlbum(), pill)
+		})
 	})
-	if sel.Trigger.Changed() {
-		switch s.albumPick {
+	// A choice from the user sets the signal; the row keeps showing the
+	// condition it had while the picker opens.
+	sel.Trigger.OnChange(func() {
+		switch s.albumPick.Peek() {
 		case searchPickAlbum:
 			// The picker takes the row's place instead of choosing a
 			// condition; the row goes on showing the choice it had.
-			s.albumPicker = true
-			s.albumQuery = ""
+			s.albumPicker.Set(true)
+			s.albumQuery.Set("")
 			s.albumSearchPending = true
 			switch {
-			case s.albumMulti && len(s.albumIDs) > 0:
-				s.albumPick = searchMultiAlbum
+			case s.albumMulti.Peek() && len(s.albumIDs) > 0:
+				s.albumPick.Set(searchMultiAlbum)
 			case len(s.albumIDs) > 0:
-				s.albumPick = s.albumIDs[0]
+				s.albumPick.Set(s.albumIDs[0])
 			case s.noAlbum:
-				s.albumPick = searchNoAlbum
+				s.albumPick.Set(searchNoAlbum)
 			default:
-				s.albumPick = ""
+				s.albumPick.Set("")
 			}
 		case searchNoAlbum:
 			s.albumIDs = nil
@@ -1231,19 +1476,15 @@ func (a *app) searchAlbumSelect(c *ui.Context) {
 			s.albumName = ""
 			s.noAlbum = false
 		}
-		c.After(0)
-	}
+		a.changed()
+	})
 }
 
 // searchAlbumItem is one option of the album drop-down.
-func (a *app) searchAlbumItem(c *ui.Context, sel ui.SelectParts[string], value, label string, pill ui.Color) {
-	t := c.Theme()
-	item := sel.Item(value).Height(26).Padding(0, 8).Radius(t.Space(1.5)).AlignItems(ui.Center)
-	if item.Highlighted() {
-		item.Background(pill)
-	}
+func (a *app) searchAlbumItem(sel *ui.SelectParts[string], value, label string, pill style.Color) {
+	item := sel.Item(value).Style(style.Height(26), style.Padding(0, 8), style.Radius(5), style.Align(style.Center), style.Focused(style.Background(pill)))
 	item.Children(func() {
-		ui.Text(c, label).SingleLine().FontSize(13.5).TextColor(t.Text)
+		ui.Text(label).Style(style.SingleLine(true), style.FontSize(13.5), style.TextColor(style.Palette.Text))
 	})
 }
 
@@ -1253,89 +1494,94 @@ func (a *app) searchAlbumItem(c *ui.Context, sel ui.SelectParts[string], value, 
 // choosing several. A click chooses the album alone and returns to the
 // conditions, or adds it to the choice or takes it out when the switch is
 // on.
-func (a *app) searchAlbumPicker(c *ui.Context) {
+func (a *app) searchAlbumPicker() {
 	s := &a.main.search
-	t := c.Theme()
-	well, pill, _, hover, press := glassControlFaces(t)
-	ui.Column(c).Gap(10).Padding(12).Fill().Children(func() {
-		ui.Row(c).Height(20).AlignItems(ui.Center).Gap(6).Children(func() {
-			back := ui.ButtonBase(c).Size(18, 18).Radius(4).Label(locales.SearchBackToFilters())
-			if back.Pressed() {
-				back.Background(press)
-			} else if back.Hovered() {
-				back.Background(hover)
-			}
+	well, pill, _, hover, press := glassControlFaces()
+	ui.Column().Style(style.Gap(10), style.Padding(12), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Row().Style(style.Height(20), style.Align(style.Center), style.Gap(6)).Children(func() {
+			back := ui.ButtonBase().Style(style.Width(18), style.Height(18), style.Radius(4),
+				style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(locales.SearchBackToFilters())
 			back.Children(func() {
-				ui.Icon(c, backIcon).Size(14, 14).TextColor(t.Text.Alpha(0.7))
+				ui.Icon(backIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.Text.Alpha(0.7)))
 			})
-			if back.Clicked() {
-				s.albumPicker = false
-				s.albumQuery = ""
+			back.OnClick(func() {
+				s.albumPicker.Set(false)
+				s.albumQuery.Set("")
 				s.albumSearchPending = false
-				c.After(0)
-			}
-			ui.Text(c, locales.SearchChooseAlbumTitle()).FontSize(13).FontWeight(600).TextColor(t.Text)
-			ui.Spacer(c)
-			if len(s.albumIDs) > 0 || s.noAlbum {
-				clear := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label(locales.SearchClearAlbum())
-				if clear.Pressed() {
-					clear.Background(press)
-				} else if clear.Hovered() {
-					clear.Background(hover)
-				}
-				clear.Children(func() { ui.Text(c, locales.CommonClear()).FontSize(12).TextColor(t.Text.Alpha(0.7)) })
-				if clear.Clicked() {
-					s.albumIDs, s.noAlbum, s.albumName, s.albumPick = nil, false, "", ""
-				}
-			}
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, locales.SearchMultiSelect()).FontSize(12).TextColor(t.Text.Alpha(0.7))
-				multi := ui.Switch(c.Key("search-album-multi"), &s.albumMulti).Label(locales.SearchMultiSelectAlbums())
-				if multi.Changed() {
+				a.changed()
+			})
+			ui.Text(locales.SearchChooseAlbumTitle()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(style.Palette.Text))
+			ui.Spacer()
+			ui.Show(func() bool {
+				a.rev.Get()
+				return len(s.albumIDs) > 0 || s.noAlbum
+			}, func() {
+				clear := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(4),
+					style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(locales.SearchClearAlbum())
+				clear.Children(func() {
+					ui.Text(locales.CommonClear()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
+				})
+				clear.OnClick(func() {
+					s.albumIDs, s.noAlbum, s.albumName = nil, false, ""
+					s.albumPick.Set("")
+					a.changed()
+				})
+			})
+			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+				ui.Text(locales.SearchMultiSelect()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
+				multi := ui.Switch(s.albumMulti, locales.SearchMultiSelectAlbums()).Key("search-album-multi").Label(locales.SearchMultiSelectAlbums())
+				multi.OnChange(func() {
 					switch {
-					case !s.albumMulti && len(s.albumIDs) > 1:
+					case !s.albumMulti.Peek() && len(s.albumIDs) > 1:
 						// Single-select keeps the album chosen last.
 						last := s.albumIDs[len(s.albumIDs)-1]
 						s.albumIDs = []string{last}
 						s.albumName = a.albumNameOf(last)
-						s.albumPick = last
-					case !s.albumMulti && len(s.albumIDs) == 1:
-						s.albumPick = s.albumIDs[0]
-					case s.albumMulti && len(s.albumIDs) > 0:
-						s.albumPick = searchMultiAlbum
+						s.albumPick.Set(last)
+					case !s.albumMulti.Peek() && len(s.albumIDs) == 1:
+						s.albumPick.Set(s.albumIDs[0])
+					case s.albumMulti.Peek() && len(s.albumIDs) > 0:
+						s.albumPick.Set(searchMultiAlbum)
 					}
-				}
+					a.changed()
+				})
 			})
 		})
-		field := ui.SearchField(c.Key("search-album-field"), &s.albumQuery).
-			Height(28).Radius(t.Space(2)).Background(well).Border(0, ui.Transparent).
-			Placeholder(locales.SearchFilterAlbums()).Label(locales.SearchFilterAlbums())
+		field := ui.SearchField(s.albumQuery).
+			Placeholder(locales.SearchFilterAlbums()).Key("search-album-field").
+			Style(style.Height(28), style.Radius(6), style.Background(well), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+			Label(locales.SearchFilterAlbums())
 		if s.albumSearchPending {
-			if field.Focused() {
-				s.albumSearchPending = false
-			} else {
-				field.Focus()
-			}
+			field.AutoFocus()
+			s.albumSearchPending = false
 		}
-		shown := a.filteredAlbums()
-		if len(shown) == 0 {
-			msg := locales.SearchNoMatchingAlbums()
-			switch {
-			case a.main.albums.loading:
-				msg = locales.LoadingAlbumsEllipsis()
-			case a.main.albums.err != nil:
-				msg = locales.SearchAlbumsFailed()
-			}
-			ui.Box(c).Grow(1).MinHeight(0).Center().Children(func() {
-				ui.Text(c, msg).FontSize(12.5).TextColor(t.TextMuted)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return len(a.filteredAlbums()) == 0
+		}, func() {
+			ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(func() string {
+					a.rev.Get()
+					msg := locales.SearchNoMatchingAlbums()
+					switch {
+					case a.main.albums.loading:
+						msg = locales.LoadingAlbumsEllipsis()
+					case a.main.albums.err != nil:
+						msg = locales.SearchAlbumsFailed()
+					}
+					return msg
+				}).Style(style.FontSize(12.5), style.TextColor(style.Palette.TextMuted))
 			})
-			return
-		}
-		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c).Gap(1).FillWidth().Children(func() {
-				for _, al := range shown {
-					a.searchAlbumChoice(c, al, pill, hover, press)
-				}
+		}, func() {
+			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Gap(1), style.Width(style.Fill)).Children(func() {
+					ui.For(func() []*album {
+						a.rev.Get()
+						return a.filteredAlbums()
+					}, func(al *album) string { return al.ID }, func(al *album) {
+						a.searchAlbumChoice(al, pill, hover, press)
+					})
+				})
 			})
 		})
 	})
@@ -1344,48 +1590,55 @@ func (a *app) searchAlbumPicker(c *ui.Context) {
 // searchAlbumChoice is one album of the picker: its cover, its name, and
 // the check of the ones chosen. A click chooses it alone, and closes the
 // picker, or with multi-select adds it to the choice, or takes it out.
-func (a *app) searchAlbumChoice(c *ui.Context, al *album, pill, hover, press ui.Color) {
+func (a *app) searchAlbumChoice(al *album, pill, hover, press style.Color) {
 	s := &a.main.search
-	t := c.Theme()
-	chosen := slices.Contains(s.albumIDs, al.ID)
-	row := ui.ButtonBase(c.Key("search-album-"+al.ID)).Height(36).FillWidth().Padding(0, 6).
-		Gap(8).AlignItems(ui.Center).Radius(t.Space(1.5)).Label(al.Name)
-	switch {
-	case chosen:
-		row.Background(pill)
-	case row.Pressed():
-		row.Background(press)
-	case row.Hovered():
-		row.Background(hover)
+	chosen := func() bool {
+		a.rev.Get()
+		return slices.Contains(s.albumIDs, al.ID)
 	}
+	ptr := newPointerState()
+	row := ui.ButtonBase().Key("search-album-"+al.ID).Style(style.Height(36), style.Width(style.Fill), style.Padding(0, 6), style.Gap(8), style.Align(style.Center), style.Radius(5),
+		style.Dynamic(func() style.Attr {
+			switch {
+			case chosen():
+				return style.Background(pill)
+			case ptr.press.Get():
+				return style.Background(press)
+			case ptr.hover.Get():
+				return style.Background(hover)
+			}
+			return style.Attr{}
+		})).Label(al.Name)
+	trackPointer(row, ptr)
 	row.Children(func() {
-		cover := ui.Box(c).Size(26, 26).Shrink(0).Radius(6).Clip().Background(t.SurfaceHover)
-		if al.Bm != nil {
-			cover.Children(func() { ui.Image(c, al.Bm).Fill().Fit(ui.Cover) })
-		} else {
-			cover.Center().Children(func() {
-				ui.Icon(c, albumsIcon).Size(14, 14).TextColor(t.TextMuted)
+		cover := ui.Box().Style(style.Width(26), style.Height(26), style.NoShrink(true), style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
+		ui.Show(func() bool {
+			a.rev.Get()
+			return al.Bm != nil
+		}, func() {
+			cover.Children(func() { ui.Image(al.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+		}, func() {
+			cover.Children(func() {
+				ui.Icon(albumsIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
 			})
-		}
-		ui.Text(c, al.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
-			FontSize(13).FontWeight(500).TextColor(t.Text)
-		mark := ui.Box(c).Size(14, 14).Shrink(0)
-		if chosen {
-			mark.Children(func() {
-				ui.Icon(c, checkIcon).Size(14, 14).TextColor(t.Text.Alpha(0.8))
+		})
+		ui.Text(al.Name).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"), style.FontSize(13), style.FontWeight(500), style.TextColor(style.Palette.Text))
+		ui.Box().Style(style.Width(14), style.Height(14), style.NoShrink(true)).Children(func() {
+			ui.Show(chosen, func() {
+				ui.Icon(checkIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.Text.Alpha(0.8)))
 			})
-		}
+		})
 	})
-	if row.Clicked() {
-		if !s.albumMulti {
+	row.OnClick(func() {
+		if !s.albumMulti.Peek() {
 			s.albumIDs = []string{al.ID}
 			s.albumName = al.Name
 			s.noAlbum = false
-			s.albumPick = al.ID
-			s.albumPicker = false
-			s.albumQuery = ""
+			s.albumPick.Set(al.ID)
+			s.albumPicker.Set(false)
+			s.albumQuery.Set("")
 			s.albumSearchPending = false
-			c.After(0)
+			a.changed()
 			return
 		}
 		if i := slices.Index(s.albumIDs, al.ID); i >= 0 {
@@ -1400,13 +1653,14 @@ func (a *app) searchAlbumChoice(c *ui.Context, al *album, pill, hover, press ui.
 		}
 		switch {
 		case len(s.albumIDs) > 0:
-			s.albumPick = searchMultiAlbum
+			s.albumPick.Set(searchMultiAlbum)
 		case s.noAlbum:
-			s.albumPick = searchNoAlbum
+			s.albumPick.Set(searchNoAlbum)
 		default:
-			s.albumPick = ""
+			s.albumPick.Set("")
 		}
-	}
+		a.changed()
+	})
 }
 
 // albumNameOf returns the name of the album the feed holds, or "".
@@ -1423,7 +1677,7 @@ func (a *app) albumNameOf(id string) string {
 // name holds what its field asked for.
 func (a *app) filteredAlbums() []*album {
 	albums := a.main.albums.albums
-	q := strings.ToLower(strings.TrimSpace(a.main.search.albumQuery))
+	q := strings.ToLower(strings.TrimSpace(a.main.search.albumQuery.Peek()))
 	if q == "" {
 		return albums
 	}
@@ -1455,40 +1709,34 @@ func (a *app) searchAlbumLabel() string {
 
 // searchPersonRow is the people filter: any person, or the people chosen in
 // its picker.
-func (a *app) searchPersonRow(c *ui.Context) {
-	ui.Row(c.Key("search-persons")).Height(28).AlignItems(ui.Center).Gap(8).Children(func() {
-		a.glassRowLabel(c, locales.SearchPerson())
-		a.searchPersonSelect(c)
+func (a *app) searchPersonRow() {
+	ui.Row().Key("search-persons").Style(style.Height(28), style.Align(style.Center), style.Gap(8)).Children(func() {
+		a.glassRowLabel(locales.SearchPerson())
+		a.searchPersonSelect()
 	})
 }
 
 // searchPersonSelect is the people row's way into its picker, drawn on the
 // glass as the album drop-down is: a faint well that shows the choice.
-func (a *app) searchPersonSelect(c *ui.Context) {
+func (a *app) searchPersonSelect() {
 	s := &a.main.search
-	t := c.Theme()
-	well, _, _, hover, press := glassControlFaces(t)
-	b := ui.ButtonBase(c.Key("search-person-select")).Height(28).Padding(0, 10).
-		Radius(t.Space(2)).Grow(1).MinWidth(0).Background(well).
+	well, _, _, hover, press := glassControlFaces()
+	b := ui.ButtonBase().Key("search-person-select").Style(style.Height(28), style.Padding(0, 10), style.Radius(6), style.Grow(1), style.MinWidth(0), style.Background(well),
+		style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).
 		Label(locales.SearchFilterByPersons())
-	if b.Pressed() {
-		b.Background(press)
-	} else if b.Hovered() {
-		b.Background(hover)
-	}
 	b.Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			a.searchPersonSummary(c)
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
+			a.searchPersonSummary()
 		})
-		ui.Icon(c, chevronDownIcon).Size(12, 12).TextColor(t.Text.Alpha(0.6))
+		ui.Icon(chevronDownIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.Text.Alpha(0.6)))
 	})
-	if b.Clicked() {
-		s.personPicker = true
-		s.personQuery = ""
+	b.OnClick(func() {
+		s.personPicker.Set(true)
+		s.personQuery.Set("")
 		s.personSearchPending = true
 		a.loadPeopleIfNeeded()
-		c.After(0)
-	}
+		a.changed()
+	})
 }
 
 // searchPersonPicker shows the people in the panel in place of the
@@ -1496,81 +1744,86 @@ func (a *app) searchPersonSelect(c *ui.Context) {
 // name, and a switch chooses between one person and several. A click
 // chooses the person alone and returns to the conditions, or adds them to
 // the choice or takes them out when the switch is on.
-func (a *app) searchPersonPicker(c *ui.Context) {
+func (a *app) searchPersonPicker() {
 	s := &a.main.search
-	t := c.Theme()
-	well, pill, _, hover, press := glassControlFaces(t)
-	ui.Column(c).Gap(10).Padding(12).Fill().Children(func() {
-		ui.Row(c).Height(20).AlignItems(ui.Center).Gap(6).Children(func() {
-			back := ui.ButtonBase(c).Size(18, 18).Radius(4).Label(locales.SearchBackToFilters())
-			if back.Pressed() {
-				back.Background(press)
-			} else if back.Hovered() {
-				back.Background(hover)
-			}
+	well, pill, _, hover, press := glassControlFaces()
+	ui.Column().Style(style.Gap(10), style.Padding(12), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Row().Style(style.Height(20), style.Align(style.Center), style.Gap(6)).Children(func() {
+			back := ui.ButtonBase().Style(style.Width(18), style.Height(18), style.Radius(4),
+				style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(locales.SearchBackToFilters())
 			back.Children(func() {
-				ui.Icon(c, backIcon).Size(14, 14).TextColor(t.Text.Alpha(0.7))
+				ui.Icon(backIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.Text.Alpha(0.7)))
 			})
-			if back.Clicked() {
-				s.personPicker = false
-				s.personQuery = ""
+			back.OnClick(func() {
+				s.personPicker.Set(false)
+				s.personQuery.Set("")
 				s.personSearchPending = false
-				c.After(0)
-			}
-			ui.Text(c, locales.SearchChoosePersonTitle()).FontSize(13).FontWeight(600).TextColor(t.Text)
-			ui.Spacer(c)
-			if len(s.personIDs) > 0 {
-				clear := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label(locales.SearchClearPerson())
-				if clear.Pressed() {
-					clear.Background(press)
-				} else if clear.Hovered() {
-					clear.Background(hover)
-				}
-				clear.Children(func() { ui.Text(c, locales.CommonClear()).FontSize(12).TextColor(t.Text.Alpha(0.7)) })
-				if clear.Clicked() {
+				a.changed()
+			})
+			ui.Text(locales.SearchChoosePersonTitle()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(style.Palette.Text))
+			ui.Spacer()
+			ui.Show(func() bool {
+				a.rev.Get()
+				return len(s.personIDs) > 0
+			}, func() {
+				clear := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(4),
+					style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(locales.SearchClearPerson())
+				clear.Children(func() {
+					ui.Text(locales.CommonClear()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
+				})
+				clear.OnClick(func() {
 					s.personIDs = nil
-				}
-			}
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, locales.SearchMultiSelect()).FontSize(12).TextColor(t.Text.Alpha(0.7))
-				multi := ui.Switch(c.Key("search-person-multi"), &s.personMulti).Label(locales.SearchMultiSelectPersons())
-				if multi.Changed() && !s.personMulti && len(s.personIDs) > 1 {
-					// Single-select keeps the person chosen last.
-					last := s.personIDs[len(s.personIDs)-1]
-					s.personIDs = []string{last}
-				}
+					a.changed()
+				})
+			})
+			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+				ui.Text(locales.SearchMultiSelect()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
+				multi := ui.Switch(s.personMulti, locales.SearchMultiSelectPersons()).Key("search-person-multi").Label(locales.SearchMultiSelectPersons())
+				multi.OnChange(func() {
+					if !s.personMulti.Peek() && len(s.personIDs) > 1 {
+						// Single-select keeps the person chosen last.
+						last := s.personIDs[len(s.personIDs)-1]
+						s.personIDs = []string{last}
+					}
+					a.changed()
+				})
 			})
 		})
-		field := ui.SearchField(c.Key("search-person-field"), &s.personQuery).
-			Height(28).Radius(t.Space(2)).Background(well).Border(0, ui.Transparent).
-			Placeholder(locales.SearchFilterPersons()).Label(locales.SearchFilterPersons())
+		field := ui.SearchField(s.personQuery).
+			Placeholder(locales.SearchFilterPersons()).Key("search-person-field").
+			Style(style.Height(28), style.Radius(6), style.Background(well), style.BorderWidth(0), style.BorderColor(style.Transparent)).
+			Label(locales.SearchFilterPersons())
 		if s.personSearchPending {
-			if field.Focused() {
-				s.personSearchPending = false
-			} else {
-				field.Focus()
-			}
+			field.AutoFocus()
+			s.personSearchPending = false
 		}
-		f := &a.main.people
-		shown := a.filteredPeople()
-		if len(shown) == 0 {
-			msg := locales.SearchNoMatchingPersons()
-			switch {
-			case f.loading:
-				msg = locales.LoadingPeopleEllipsis()
-			case f.err != nil:
-				msg = locales.SearchPersonsFailed()
-			}
-			ui.Box(c).Grow(1).MinHeight(0).Center().Children(func() {
-				ui.Text(c, msg).FontSize(12.5).TextColor(t.TextMuted)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return len(a.filteredPeople()) == 0
+		}, func() {
+			ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(func() string {
+					a.rev.Get()
+					msg := locales.SearchNoMatchingPersons()
+					switch {
+					case a.main.people.loading:
+						msg = locales.LoadingPeopleEllipsis()
+					case a.main.people.err != nil:
+						msg = locales.SearchPersonsFailed()
+					}
+					return msg
+				}).Style(style.FontSize(12.5), style.TextColor(style.Palette.TextMuted))
 			})
-			return
-		}
-		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-			ui.Grid(c).Columns(3).Gap(8).FillWidth().Children(func() {
-				for _, p := range shown {
-					a.searchPersonTile(c, p, pill, hover, press)
-				}
+		}, func() {
+			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.Box().Style(style.Columns(style.Repeat(3, style.Fr(1))), style.Gap(8), style.Width(style.Fill)).Children(func() {
+					ui.For(func() []*person {
+						a.rev.Get()
+						return a.filteredPeople()
+					}, func(p *person) string { return p.ID }, func(p *person) {
+						a.searchPersonTile(p, pill, hover, press)
+					})
+				})
 			})
 		})
 	})
@@ -1581,49 +1834,55 @@ func (a *app) searchPersonPicker(c *ui.Context) {
 // click chooses them alone, and closes the picker, or with multi-select adds
 // them to the choice, or takes them out. The text keeps its line without a
 // name, so the tiles of a row stay even.
-func (a *app) searchPersonTile(c *ui.Context, p *person, pill, hover, press ui.Color) {
+func (a *app) searchPersonTile(p *person, pill, hover, press style.Color) {
 	s := &a.main.search
-	t := c.Theme()
-	chosen := slices.Contains(s.personIDs, p.ID)
-	tile := ui.ButtonBase(c.Key("search-person-" + p.ID)).FillWidth().Padding(4).
-		Radius(t.Space(2)).Gap(5).Label(personLabel(p))
-	switch {
-	case chosen:
-		tile.Background(pill)
-	case tile.Pressed():
-		tile.Background(press)
-	case tile.Hovered():
-		tile.Background(hover)
+	chosen := func() bool {
+		a.rev.Get()
+		return slices.Contains(s.personIDs, p.ID)
 	}
-	tile.Children(func() {
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			face := ui.Box(c).FillWidth().AspectRatio(1).Radius(searchPersonFace / 2).Clip().
-				Background(t.SurfaceHover)
-			a.loadPersonThumb(p, &a.main.people.attempt)
-			if p.Bm != nil {
-				face.Children(func() { ui.Image(c, p.Bm).Fill().Fit(ui.Cover) })
-			} else {
-				face.Center().Children(func() {
-					ui.Icon(c, personIcon).Size(20, 20).TextColor(t.TextMuted)
-				})
+	ptr := newPointerState()
+	tile := ui.ButtonBase().Key("search-person-"+p.ID).Style(style.Width(style.Fill), style.Padding(4), style.Radius(6), style.Gap(5),
+		style.Dynamic(func() style.Attr {
+			switch {
+			case chosen():
+				return style.Background(pill)
+			case ptr.press.Get():
+				return style.Background(press)
+			case ptr.hover.Get():
+				return style.Background(hover)
 			}
-			ui.Text(c, p.Name).FillWidth().MinWidth(0).SingleLine().Ellipsis("…").
-				TextAlign(ui.Center).FontSize(12).FontWeight(500).TextColor(t.Text)
-		})
-		if chosen {
-			ui.Box(c).Absolute().Right(4).Top(4).Size(18, 18).Radius(9).
-				Background(t.Accent).Center().IgnoreInput(true).Children(func() {
-				ui.Icon(c, checkIcon).Size(10, 10).TextColor(t.AccentText)
+			return style.Attr{}
+		})).Label(personLabel(p))
+	trackPointer(tile, ptr)
+	tile.Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+			face := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Radius(searchPersonFace/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
+			a.loadPersonThumb(p, &a.main.people.attempt)
+			ui.Show(func() bool {
+				a.rev.Get()
+				return p.Bm != nil
+			}, func() {
+				face.Children(func() { ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+			}, func() {
+				face.Children(func() {
+					ui.Icon(personIcon).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted))
+				})
 			})
-		}
+			ui.Text(p.Name).Style(style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"), style.TextAlign(style.Center), style.FontSize(12), style.FontWeight(500), style.TextColor(style.Palette.Text))
+		})
+		ui.Show(chosen, func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Right(4), style.Top(4), style.Width(18), style.Height(18), style.Radius(9), style.Background(style.Palette.Accent), style.Align(style.Center), style.Justify(style.Center)).IgnoreInput(true).Children(func() {
+				ui.Icon(checkIcon).Style(style.Width(10), style.Height(10), style.TextColor(style.Palette.AccentText))
+			})
+		})
 	})
-	if tile.Clicked() {
-		if !s.personMulti {
+	tile.OnClick(func() {
+		if !s.personMulti.Peek() {
 			s.personIDs = []string{p.ID}
-			s.personPicker = false
-			s.personQuery = ""
+			s.personPicker.Set(false)
+			s.personQuery.Set("")
 			s.personSearchPending = false
-			c.After(0)
+			a.changed()
 			return
 		}
 		if i := slices.Index(s.personIDs, p.ID); i >= 0 {
@@ -1631,14 +1890,15 @@ func (a *app) searchPersonTile(c *ui.Context, p *person, pill, hover, press ui.C
 		} else {
 			s.personIDs = append(s.personIDs, p.ID)
 		}
-	}
+		a.changed()
+	})
 }
 
 // filteredPeople returns the people that the picker offers: those whose
 // name holds what its field asked for.
 func (a *app) filteredPeople() []*person {
 	people := a.main.people.people
-	q := strings.ToLower(strings.TrimSpace(a.main.search.personQuery))
+	q := strings.ToLower(strings.TrimSpace(a.main.search.personQuery.Peek()))
 	if q == "" {
 		return people
 	}
@@ -1654,50 +1914,71 @@ func (a *app) filteredPeople() []*person {
 // searchPersonSummary shows the people the search asks for as their faces:
 // one person's face and name, or the faces of the first few and, past
 // those, how many there are. It reads "all" while no person is chosen.
-func (a *app) searchPersonSummary(c *ui.Context) {
+func (a *app) searchPersonSummary() {
 	s := &a.main.search
-	t := c.Theme()
-	if len(s.personIDs) == 0 {
-		ui.Text(c, locales.CommonAll()).SingleLine().FontSize(13.5).TextColor(t.Text)
-		return
-	}
-	if len(s.personIDs) == 1 {
-		p := a.personOf(s.personIDs[0])
-		a.personFace(c, p, 20)
-		name := locales.CountPersons(1)
-		if p != nil && p.Name != "" {
-			name = p.Name
-		}
-		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
-			FontSize(13.5).TextColor(t.Text)
-		return
-	}
-	// The faces lead; the count follows when not all of them fit.
-	shown := min(len(s.personIDs), 4)
-	for i := 0; i < shown; i++ {
-		a.personFace(c, a.personOf(s.personIDs[i]), 20)
-	}
-	if shown < len(s.personIDs) {
-		ui.Text(c, locales.CountPersons(len(s.personIDs))).SingleLine().
-			FontSize(13.5).TextColor(t.Text)
-	}
+	ui.Show(func() bool {
+		a.rev.Get()
+		return len(s.personIDs) == 0
+	}, func() {
+		ui.Text(locales.CommonAll()).Style(style.SingleLine(true), style.FontSize(13.5), style.TextColor(style.Palette.Text))
+	}, func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return len(s.personIDs) == 1
+		}, func() {
+			ui.DynamicOn(func() string {
+				a.rev.Get()
+				if len(s.personIDs) == 1 {
+					return s.personIDs[0]
+				}
+				return ""
+			}, func(id string) {
+				p := a.personOf(id)
+				a.personFace(p, 20)
+				ui.Text(func() string {
+					a.rev.Get()
+					name := locales.CountPersons(1)
+					if p != nil && p.Name != "" {
+						name = p.Name
+					}
+					return name
+				}).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"), style.FontSize(13.5), style.TextColor(style.Palette.Text))
+			})
+		}, func() {
+			// The faces lead; the count follows when not all of them fit.
+			ui.DynamicOn(func() string {
+				a.rev.Get()
+				return strings.Join(s.personIDs, ",")
+			}, func(key string) {
+				ids := strings.Split(key, ",")
+				shown := min(len(ids), 4)
+				for i := 0; i < shown; i++ {
+					a.personFace(a.personOf(ids[i]), 20)
+				}
+				if shown < len(ids) {
+					ui.Text(locales.CountPersons(len(ids))).Style(style.SingleLine(true), style.FontSize(13.5), style.TextColor(style.Palette.Text))
+				}
+			})
+		})
+	})
 }
 
 // personFace draws a person's face in a round box, their silhouette while
 // the thumbnail loads or when there is none.
-func (a *app) personFace(c *ui.Context, p *person, size float32) {
-	t := c.Theme()
-	face := ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Clip().
-		Background(t.SurfaceHover)
+func (a *app) personFace(p *person, size float32) {
+	face := ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Radius(size/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
 	if p != nil {
 		a.loadPersonThumb(p, &a.main.people.attempt)
-		if p.Bm != nil {
-			face.Children(func() { ui.Image(c, p.Bm).Fill().Fit(ui.Cover) })
-			return
-		}
 	}
-	face.Center().Children(func() {
-		ui.Icon(c, personIcon).Size(size*0.6, size*0.6).TextColor(t.TextMuted)
+	ui.Show(func() bool {
+		a.rev.Get()
+		return p != nil && p.Bm != nil
+	}, func() {
+		face.Children(func() { ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+	}, func() {
+		face.Children(func() {
+			ui.Icon(personIcon).Style(style.Width(size*0.6), style.Height(size*0.6), style.TextColor(style.Palette.TextMuted))
+		})
 	})
 }
 
@@ -1722,9 +2003,8 @@ func personLabel(p *person) string {
 
 // glassRowLabel names a row of the filter panel. It is larger and darker
 // than secondary text, which the glass washes out.
-func (a *app) glassRowLabel(c *ui.Context, label string) {
-	t := c.Theme()
-	ui.Text(c, label).Width(34).Shrink(0).FontSize(13).FontWeight(500).TextColor(t.Text.Alpha(0.7))
+func (a *app) glassRowLabel(label string) {
+	ui.Text(label).Style(style.Width(34), style.NoShrink(true), style.FontSize(13), style.FontWeight(500), style.TextColor(style.Palette.Text.Alpha(0.7)))
 }
 
 // glassSegmented is a segmented control for the filter panel. Its track is
@@ -1732,152 +2012,214 @@ func (a *app) glassRowLabel(c *ui.Context, label string) {
 // pill raised from it, so that the control sits on the glass rather than
 // cutting a hole in it. Its words are one size below a button's, in the
 // text color, as the glass thins secondary text.
-func glassSegmented(c *ui.Context, selected *int, labels ...string) ui.Element {
-	t := c.Theme()
-	well, pill, shadow, hover, press := glassControlFaces(t)
-	parts := ui.SegmentedBase(c, selected, len(labels))
-	track := parts.Track.AlignItems(ui.Stretch).Padding(t.Space(0.5)).Gap(t.Space(0.5)).
-		Radius(t.Space(2)).Background(well)
+func glassSegmented(selected *ui.Signal[int], labels ...string) ui.Element {
+	well, pill, shadow, hover, press := glassControlFaces()
+	parts := ui.SegmentedBase(selected)
+	track := parts.Group.Style(style.Align(style.Stretch), style.Padding(2), style.Gap(2), style.Radius(6), style.Background(well))
 	track.Children(func() {
 		for i, label := range labels {
-			s := parts.Segment(i)
-			s.Padding(t.Space(1), t.Space(2)).Radius(max(t.Space(2)-t.Space(0.5), 0))
-			switch {
-			case i == *selected:
-				s.Background(pill).Shadow(0, 1, 2, 0, shadow)
-			case s.Pressed():
-				s.Background(press)
-			case s.Hovered():
-				s.Background(hover)
-			}
-			s.Children(func() {
-				text := ui.Text(c, label).SingleLine().FontSize(13.5)
-				if i == *selected {
-					text.FontWeight(600).TextColor(t.Text)
-				} else {
-					text.TextColor(t.Text.Alpha(0.78))
+			seg := parts.Segment()
+			ptr := newPointerState()
+			seg.Style(style.Grow(1), style.Justify(style.Center), style.Padding(3, 8), style.Radius(4), style.Dynamic(func() style.Attr {
+				switch {
+				case selected.Get() == i:
+					return style.Of(style.Background(pill), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: shadow}))
+				case ptr.press.Get():
+					return style.Background(press)
+				case ptr.hover.Get():
+					return style.Background(hover)
 				}
+				return style.Attr{}
+			}))
+			trackPointer(seg, ptr)
+			seg.Children(func() {
+				ui.Text(label).Style(style.SingleLine(true), style.FontSize(13.5),
+					style.FontWeight(func() style.Weight {
+						if selected.Get() == i {
+							return style.Semibold
+						}
+						return style.Regular
+					}),
+					style.TextColor(func() style.Color {
+						if selected.Get() == i {
+							return style.Palette.Text
+						}
+						return style.Palette.Text.Alpha(0.78)
+					}))
 			})
 		}
 	})
-	return track.FillEqually()
+	return track
 }
 
-// glassControlFaces are the faces of the controls on the glass panel: the
-// well of a segmented control's track, the pill of its chosen segment and
-// the pill's shadow, and the faint hover and press of everything else.
-func glassControlFaces(t *ui.Theme) (well, pill, shadow, hover, press ui.Color) {
-	if t.Dark {
-		return ui.RGBA(255, 255, 255, 0.07), ui.RGBA(255, 255, 255, 0.16), ui.RGBA(0, 0, 0, 0.3),
-			ui.RGBA(255, 255, 255, 0.06), ui.RGBA(255, 255, 255, 0.1)
-	}
-	return ui.RGBA(0, 0, 0, 0.06), ui.RGBA(255, 255, 255, 0.9), ui.RGBA(0, 0, 0, 0.1),
-		ui.RGBA(0, 0, 0, 0.05), ui.RGBA(0, 0, 0, 0.09)
+// The faces of the controls on the glass panel: the well of a segmented
+// control's track, the pill of its chosen segment and the pill's shadow,
+// and the faint hover and press of everything else. They are made once,
+// and follow the theme as they paint.
+var (
+	glassWell   = style.LightDark(style.RGBA(0, 0, 0, 0.06), style.RGBA(255, 255, 255, 0.07))
+	glassPill   = style.LightDark(style.RGBA(255, 255, 255, 0.9), style.RGBA(255, 255, 255, 0.16))
+	glassShadow = style.LightDark(style.RGBA(0, 0, 0, 0.1), style.RGBA(0, 0, 0, 0.3))
+	glassHover  = style.LightDark(style.RGBA(0, 0, 0, 0.05), style.RGBA(255, 255, 255, 0.06))
+	glassPress  = style.LightDark(style.RGBA(0, 0, 0, 0.09), style.RGBA(255, 255, 255, 0.1))
+)
+
+// glassControlFaces are the faces of the controls on the glass panel.
+func glassControlFaces() (well, pill, shadow, hover, press style.Color) {
+	return glassWell, glassPill, glassShadow, glassHover, glassPress
 }
 
 // clearFiltersButton takes every filter condition back to all.
-func (a *app) clearFiltersButton(c *ui.Context) {
+func (a *app) clearFiltersButton() {
 	s := &a.main.search
-	t := c.Theme()
-	_, _, _, hover, press := glassControlFaces(t)
-	b := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(4).Label(locales.CommonClearFilters())
-	if b.Pressed() {
-		b.Background(press)
-	} else if b.Hovered() {
-		b.Background(hover)
-	}
-	b.Children(func() { ui.Text(c, locales.CommonClear()).FontSize(12).TextColor(t.Text.Alpha(0.7)) })
-	if b.Clicked() {
-		s.mediaType, s.favorite = 0, 0
-		s.albumIDs, s.noAlbum, s.albumName, s.albumPick = nil, false, "", ""
+	_, _, _, hover, press := glassControlFaces()
+	b := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(4),
+		style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(locales.CommonClearFilters())
+	b.Children(func() {
+		ui.Text(locales.CommonClear()).Style(style.FontSize(12), style.TextColor(style.Palette.Text.Alpha(0.7)))
+	})
+	b.OnClick(func() {
+		s.mediaType.Set(0)
+		s.favorite.Set(0)
+		s.albumIDs, s.noAlbum, s.albumName = nil, false, ""
+		s.albumPick.Set("")
 		s.personIDs = nil
-	}
+		a.changed()
+	})
 }
 
 // controlButton is one of the window's own buttons: quiet, and lighting
 // under the pointer.
-func (a *app) controlButton(c *ui.Context, t *ui.Theme, icon *ui.SVG, label string) ui.Element {
-	b := ui.ButtonBase(c).Size(28, 26).Radius(6).Center().Label(label).Tooltip(label)
-	fg := t.TextMuted
-	if b.Pressed() {
-		b.Background(t.SurfacePressed)
-		fg = t.Text
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-		fg = t.Text
-	}
-	b.Children(func() { ui.Icon(c, icon).Size(15, 15).TextColor(fg) })
+func (a *app) controlButton(icon *ui.SVG, label string) ui.Element {
+	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.TextColor(style.Palette.TextMuted),
+		style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed), style.TextColor(style.Palette.Text))).Label(label).Tooltip(label)
+	b.Children(func() {
+		ui.Icon(icon).Style(style.Width(15), style.Height(15))
+	})
 	return b
 }
 
 // cardBody shows the section: its days, its albums, the image page, or how
 // loading them went. The image page and the section cross-fade in a box
 // that stays, so that a photo may fly from its tile to the page and back.
-func (a *app) cardBody(c *ui.Context) {
-	ui.Box(c.Key("card-stage")).Grow(1).MinHeight(0).Clip().Children(func() {
-		if v := a.main.viewer; v != nil {
-			ui.Box(c.Key("card-photo-page")).Absolute().Fill().
-				Transition(photoStageFlight).Children(func() {
-				a.photoPage(c, v)
+func (a *app) cardBody() {
+	ui.Box().Key("card-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+		ui.DynamicOn(func() *viewer {
+			a.rev.Get()
+			return a.main.viewer
+		}, func(v *viewer) {
+			if v == nil {
+				ui.Box().Key("card-section").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), photoStage).Children(func() {
+					a.sectionPage()
+				})
+				return
+			}
+			ui.Box().Key("card-photo-page").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), photoStage).Children(func() {
+				a.photoPage(v)
 			})
-			return
-		}
-		ui.Box(c.Key("card-section")).Absolute().Fill().
-			Transition(photoStageFlight).Children(func() {
-			if a.main.results.open {
-				a.searchPage(c)
-				return
-			}
-			if a.pickingForAlbum() {
-				a.albumPickPage(c)
-				return
-			}
-			a.sectionBody(c)
 		})
 	})
 }
 
-// sectionBody shows the section the sidebar names.
-func (a *app) sectionBody(c *ui.Context) {
-	if a.main.section == sectionExplore {
-		a.explorePage(c)
-		return
-	}
-	f := a.main.current()
-	switch {
-	case f.err != nil:
-		title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.refreshSection
-		if errors.Is(f.err, errSessionExpired) {
-			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
+// sectionPage shows what the card's stage holds besides the image page: the
+// results of the search, the album picker, or the section itself.
+func (a *app) sectionPage() {
+	ui.DynamicOn(func() uint8 {
+		a.rev.Get()
+		switch {
+		case a.main.results.open:
+			return 1
+		case a.pickingForAlbum():
+			return 2
 		}
-		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
-	case !f.loaded && !f.loading:
-		a.emptyState(c, photosIcon, locales.EmptyNothing(), "", locales.CommonRefresh(), a.refreshSection)
-	case !f.loaded:
-		a.loadingState(c)
-	case a.main.section == sectionAlbums:
-		if a.main.albumOpen != nil {
+		return 0
+	}, func(page uint8) {
+		switch page {
+		case 1:
+			a.searchPage()
+		case 2:
+			a.albumPickPage()
+		default:
+			a.sectionBody()
+		}
+	})
+}
+
+// sectionBodyKey tells which page the card's section shows: the section and
+// album shown, and how its load went.
+type sectionBodyKey struct {
+	section section
+	album   bool
+	state   uint8
+}
+
+// sectionBody shows the section the sidebar names.
+func (a *app) sectionBody() {
+	ui.DynamicOn(func() sectionBodyKey {
+		a.rev.Get()
+		k := sectionBodyKey{section: a.main.section, album: a.main.albumOpen != nil}
+		if k.section == sectionExplore {
+			return k
+		}
+		f := a.main.current()
+		switch {
+		case f.err != nil:
+			k.state = 1
+		case !f.loaded && !f.loading:
+			k.state = 2
+		case !f.loaded:
+			k.state = 3
+		case k.section == sectionAlbums && !k.album:
+			if len(f.albums) == 0 {
+				k.state = 4
+			}
+		default:
 			if len(f.days) == 0 {
-				a.emptyState(c, albumsIcon, locales.EmptyAlbum(), locales.EmptyAlbumDetail(), locales.CommonRefresh(), a.refreshSection)
+				k.state = 4
+			}
+		}
+		return k
+	}, func(k sectionBodyKey) {
+		if k.section == sectionExplore {
+			a.explorePage()
+			return
+		}
+		f := a.main.current()
+		switch k.state {
+		case 1:
+			title, action, fn := locales.LoadFailed(), locales.CommonRetry(), a.refreshSection
+			if errors.Is(f.err, errSessionExpired) {
+				title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
+			}
+			a.emptyState(errorIcon, title, f.err.Error(), action, fn)
+		case 2:
+			a.emptyState(photosIcon, locales.EmptyNothing(), "", locales.CommonRefresh(), a.refreshSection)
+		case 3:
+			a.loadingState()
+		case 4:
+			if k.section == sectionAlbums && !k.album {
+				a.emptyState(albumsIcon, locales.EmptyAlbums(), locales.EmptyAlbumsDetail(), locales.CommonRefresh(), a.refreshSection)
 				return
 			}
-			a.timeline(c, f)
-			return
+			if k.section == sectionAlbums {
+				a.emptyState(albumsIcon, locales.EmptyAlbum(), locales.EmptyAlbumDetail(), locales.CommonRefresh(), a.refreshSection)
+				return
+			}
+			title, detail := locales.EmptyPhotos(), locales.EmptyPhotosDetail()
+			if k.section == sectionFavorites {
+				title, detail = locales.EmptyFavorites(), locales.EmptyFavoritesDetail()
+			}
+			a.emptyState(favoritesIcon, title, detail, locales.CommonRefresh(), a.refreshSection)
+		default:
+			if k.section == sectionAlbums && !k.album {
+				a.albumsPage(f)
+				return
+			}
+			a.timeline(f)
 		}
-		if len(f.albums) == 0 {
-			a.emptyState(c, albumsIcon, locales.EmptyAlbums(), locales.EmptyAlbumsDetail(), locales.CommonRefresh(), a.refreshSection)
-			return
-		}
-		a.albumsPage(c, f)
-	case len(f.days) == 0:
-		title, detail := locales.EmptyPhotos(), locales.EmptyPhotosDetail()
-		if a.main.section == sectionFavorites {
-			title, detail = locales.EmptyFavorites(), locales.EmptyFavoritesDetail()
-		}
-		a.emptyState(c, favoritesIcon, title, detail, locales.CommonRefresh(), a.refreshSection)
-	default:
-		a.timeline(c, f)
-	}
+	})
 }
 
 // pickingForAlbum tells that the card shows the page that chooses photos
@@ -1895,7 +2237,7 @@ func (a *app) cancelAlbumPick() {
 
 // albumPickPage shows the user's timeline to choose the photos an album
 // takes: the page stands in place of the section, which stays where it was.
-func (a *app) albumPickPage(c *ui.Context) {
+func (a *app) albumPickPage() {
 	f := &a.main.photos
 	switch {
 	case f.err != nil:
@@ -1903,14 +2245,14 @@ func (a *app) albumPickPage(c *ui.Context) {
 		if errors.Is(f.err, errSessionExpired) {
 			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
-		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
+		a.emptyState(errorIcon, title, f.err.Error(), action, fn)
 	case !f.loaded && !f.loading, f.loaded && len(f.days) == 0:
-		a.emptyState(c, photosIcon, locales.EmptyPhotos(),
+		a.emptyState(photosIcon, locales.EmptyPhotos(),
 			locales.EmptyPhotosDetail(), locales.CommonRefresh(), a.refreshAlbumPick)
 	case !f.loaded:
-		a.loadingState(c)
+		a.loadingState()
 	default:
-		a.timeline(c, f)
+		a.timeline(f)
 	}
 }
 
@@ -1925,85 +2267,92 @@ func (a *app) refreshAlbumPick() {
 }
 
 // loadingState shows that the section is on its way.
-func (a *app) loadingState(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(10).Children(func() {
-		ui.Spinner(c).Label(locales.CommonLoading())
-		ui.Text(c, locales.CommonLoadingEllipsis()).FontSize(12).TextColor(t.TextMuted)
+func (a *app) loadingState() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+		ui.Spinner().Label(locales.CommonLoading())
+		ui.Text(locales.CommonLoadingEllipsis()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	})
 }
 
 // emptyState centers a message in the card, with an action.
-func (a *app) emptyState(c *ui.Context, icon *ui.SVG, title, detail, action string, fn func()) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(6).Padding(24).Children(func() {
-		ui.Box(c).Size(48, 48).Radius(12).Background(t.SurfaceHover).Center().
-			Margin(0, 0, 8, 0).Children(func() {
-			ui.Icon(c, icon).Size(22, 22).TextColor(t.TextMuted)
+func (a *app) emptyState(icon *ui.SVG, title, detail, action string, fn func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Padding(24)).Children(func() {
+		ui.Box().Style(style.Width(48), style.Height(48), style.Radius(12), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center), style.Margin(0, 0, 8, 0)).Children(func() {
+			ui.Icon(icon).Style(style.Width(22), style.Height(22), style.TextColor(style.Palette.TextMuted))
 		})
-		ui.Text(c, title).FontSize(17).FontWeight(600)
+		ui.Text(title).Style(style.FontSize(17), style.FontWeight(600))
 		if detail != "" {
-			ui.Text(c, detail).FontSize(12.5).TextColor(t.TextMuted).
-				MaxWidth(400).TextAlign(ui.Center)
+			ui.Text(detail).Style(style.FontSize(12.5), style.TextColor(style.Palette.TextMuted), style.MaxWidth(400), style.TextAlign(style.Center))
 		}
-		ui.Box(c).Height(6)
-		ui.PrimaryButton(c, action).OnClick(fn)
+		ui.Box().Style(style.Height(6))
+		ui.PrimaryButton(action).OnClick(fn)
 	})
+}
+
+// timelineRow is a row of the timeline's list: a day's heading, or a row
+// of its photos. n is how many photos the day showed as the row was laid
+// out, and cols how many fit across.
+type timelineRow struct {
+	day   *timelineDay
+	index int
+	row   int
+	n     int
+	cols  int
+	key   timelineRowKey
 }
 
 // timeline shows the section's days: a heading a day, its photos under it
 // in rows the card fits, and the heading held at the top as they scroll
-// under it. The days the list shows load as they come into view.
-func (a *app) timeline(c *ui.Context, f *feed) {
-	cols := a.timelineCols(c)
-	starts := make([]int, len(f.days)+1)
-	for i, d := range f.days {
-		starts[i+1] = starts[i] + timelineDayRows(d, cols)
-	}
-	dayAt := func(row int) (int, int) {
-		i := sort.Search(len(f.days), func(i int) bool { return starts[i+1] > row })
-		i = min(i, len(f.days)-1)
-		return i, row - starts[i]
-	}
-	f.list.Header = func(row int) bool {
-		_, k := dayAt(row)
-		return k == 0
-	}
-	f.list.Key = func(row int) any {
-		i, k := dayAt(row)
-		return timelineRowKey{day: f.days[i].key, row: k}
+// under it. A day loads as its heading comes into view.
+func (a *app) timeline(f *feed) {
+	rows := func() []timelineRow {
+		a.rev.Get()
+		cols := a.timelineCols()
+		out := make([]timelineRow, 0, len(f.days)*2)
+		for i, d := range f.days {
+			n := d.count
+			if d.loaded {
+				n = len(d.photos)
+			}
+			out = append(out, timelineRow{day: d, index: i, n: n, cols: cols, key: timelineRowKey{day: d.key}})
+			for k := 1; k <= (n+cols-1)/cols; k++ {
+				out = append(out, timelineRow{day: d, index: i, row: k, n: n, cols: cols, key: timelineRowKey{day: d.key, row: k}})
+			}
+		}
+		return out
 	}
 	// The bar of the selection floats over the list's end: while it shows,
 	// the list keeps room beneath its last row to scroll clear of it.
-	bottom := float32(12)
-	if a.main.selection.on {
-		bottom += selectionBarH + 16
+	bottom := func() float32 {
+		a.rev.Get()
+		if a.main.selection.on {
+			return 12 + selectionBarH + 16
+		}
+		return 12
 	}
-	ui.List(c, &f.list, starts[len(starts)-1], func(row int) {
-		i, k := dayAt(row)
-		d := f.days[i]
-		if k == 0 {
-			a.dayHeading(c, f, i, d)
+	ui.List(rows, func(r timelineRow) timelineRowKey { return r.key }, func(r timelineRow, lr ui.ListRow) {
+		d := r.day
+		if r.row == 0 {
+			a.dayHeading(f, r.index, d)
 			return
 		}
-		n := d.count
-		if d.loaded {
-			n = len(d.photos)
-		}
-		from := (k - 1) * cols
-		to := min(from+cols, n)
-		ui.Grid(c).Columns(cols).Gap(photoGap).Margin(0, 0, photoGap, 0).Children(func() {
+		from := (r.row - 1) * r.cols
+		to := min(from+r.cols, r.n)
+		ui.Box().Style(style.Columns(style.Repeat(r.cols, style.Fr(1))), style.Gap(photoGap), style.Margin(0, 0, photoGap, 0)).Children(func() {
 			for j := from; j < to; j++ {
-				a.photoTile(c, f, i, d, j)
+				a.photoTile(f, r.index, d, j)
 			}
 		})
-	}).Grow(1).Padding(12, 12, bottom, 12)
-	a.loadShownDays(f, starts)
+	}).Header(func(r timelineRow) bool {
+		return r.row == 0
+	}).Style(style.Grow(1), style.Dynamic(func() style.Attr {
+		return style.Padding(12, 12, bottom(), 12)
+	}))
 }
 
 // searchPage shows the results of the header's search: a grid of what
 // matched, more pages coming as it scrolls to its end.
-func (a *app) searchPage(c *ui.Context) {
+func (a *app) searchPage() {
 	r := &a.main.results
 	f := &r.feed
 	switch {
@@ -2012,63 +2361,88 @@ func (a *app) searchPage(c *ui.Context) {
 		if errors.Is(f.err, errSessionExpired) {
 			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
-		a.emptyState(c, errorIcon, title, f.err.Error(), action, fn)
+		a.emptyState(errorIcon, title, f.err.Error(), action, fn)
 	case !f.loaded:
-		a.loadingState(c)
+		a.loadingState()
 	case len(f.days) == 0 || len(f.days[0].photos) == 0:
-		a.emptyState(c, searchIcon, locales.CommonNoResults(), locales.SearchNoResultsDetail(), locales.AppBack(), a.closeSearch)
+		a.emptyState(searchIcon, locales.CommonNoResults(), locales.SearchNoResultsDetail(), locales.AppBack(), a.closeSearch)
 	default:
-		a.searchGrid(c, f)
+		a.searchGrid(f)
 	}
+}
+
+// searchRow is a row of the results' list: a row of the grid, or the footer
+// of the pages still to come. cols tells the width it was laid out for.
+type searchRow struct {
+	row  int
+	cols int
 }
 
 // searchGrid shows the results in the rows the card fits, with a footer for
 // the pages still to come.
-func (a *app) searchGrid(c *ui.Context, f *feed) {
-	r := &a.main.results
-	cols := a.timelineCols(c)
-	d := f.days[0]
-	n := len(d.photos)
-	rows := (n + cols - 1) / cols
-	footer := r.nextPage > 0 || r.more || r.moreErr != nil
-	if footer {
-		rows++
+func (a *app) searchGrid(f *feed) {
+	rows := func() []searchRow {
+		a.rev.Get()
+		cols := a.timelineCols()
+		n := len(f.days[0].photos)
+		out := make([]searchRow, (n+cols-1)/cols)
+		for i := range out {
+			out[i] = searchRow{row: i, cols: cols}
+		}
+		r := &a.main.results
+		if r.nextPage > 0 || r.more || r.moreErr != nil {
+			out = append(out, searchRow{row: -1, cols: cols})
+		}
+		return out
 	}
-	ui.List(c, &f.list, rows, func(row int) {
-		if footer && row == rows-1 {
-			a.searchFooter(c)
+	list := ui.List(rows, func(r searchRow) searchRow { return r }, func(r searchRow, _ ui.ListRow) {
+		if r.row < 0 {
+			a.searchFooter()
 			return
 		}
-		from := row * cols
-		to := min(from+cols, n)
-		ui.Grid(c).Columns(cols).Gap(photoGap).Margin(0, 0, photoGap, 0).Children(func() {
+		d := f.days[0]
+		from := r.row * r.cols
+		to := min(from+r.cols, len(d.photos))
+		ui.Box().Style(style.Columns(style.Repeat(r.cols, style.Fr(1))), style.Gap(photoGap), style.Margin(0, 0, photoGap, 0)).Children(func() {
 			for j := from; j < to; j++ {
-				a.photoTile(c, f, 0, d, j)
+				a.photoTile(f, 0, d, j)
 			}
 		})
-	}).Grow(1).Padding(12)
-	a.loadSearchMoreIfNeeded()
+	})
+	list.EndReached(func(int) { a.loadSearchMoreIfNeeded() })
+	list.Style(style.Grow(1), style.Padding(12))
 }
 
 // searchFooter is the last row of the results: a page on its way, or one
 // that failed and asks for another try.
-func (a *app) searchFooter(c *ui.Context) {
+func (a *app) searchFooter() {
 	r := &a.main.results
-	t := c.Theme()
-	row := ui.Row(c).Height(40).Center().Gap(8)
+
+	row := ui.Row().Style(style.Height(40), style.Align(style.Center), style.Justify(style.Center), style.Gap(8))
 	row.Children(func() {
-		switch {
-		case r.moreErr != nil:
-			ui.Text(c, locales.LoadMoreFailed()).FontSize(11.5).TextColor(t.Danger)
-		case r.more:
-			ui.Spinner(c).Size(14, 14).Label(locales.CommonLoadingMore())
-			ui.Text(c, locales.CommonLoadingMoreEllipsis()).FontSize(11.5).TextColor(t.TextMuted)
-		}
+		ui.Show(func() bool {
+			a.rev.Get()
+			return r.moreErr != nil
+		}, func() {
+			ui.Text(locales.LoadMoreFailed()).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
+		}, func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return r.more
+			}, func() {
+				ui.Spinner().Style(style.Width(14), style.Height(14)).Label(locales.CommonLoadingMore())
+				ui.Text(locales.CommonLoadingMoreEllipsis()).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+			})
+		})
 	})
-	if r.moreErr != nil && row.Clicked() {
+	row.OnClick(func() {
+		if r.moreErr == nil {
+			return
+		}
 		r.moreErr = nil
 		a.loadSearchPage(r.nextPage)
-	}
+		a.changed()
+	})
 }
 
 // loadSearchMoreIfNeeded loads the page after the results as the list shows
@@ -2078,9 +2452,7 @@ func (a *app) loadSearchMoreIfNeeded() {
 	if !r.feed.loaded || r.nextPage == 0 || r.more || r.moreErr != nil {
 		return
 	}
-	if r.feed.list.AtEnd() {
-		a.loadSearchPage(r.nextPage)
-	}
+	a.loadSearchPage(r.nextPage)
 }
 
 // timelineRowKey tells the rows of the timeline apart: the day they show,
@@ -2102,9 +2474,12 @@ func timelineDayRows(d *timelineDay, cols int) int {
 
 // timelineCols is how many photos the card fits across: the window less
 // the sidebar, the card's edge and padding, and the list's.
-func (a *app) timelineCols(c *ui.Context) int {
-	winW, _ := c.Size()
-	p := math.Min(math.Max(float64(a.main.sidebarProgress), 0), 1)
+func (a *app) timelineCols() int {
+	winW := ui.Current().Size().Get().Width
+	p := 1.0
+	if a.main.sidebarAnim != nil {
+		p = math.Min(math.Max(float64(a.main.sidebarAnim.Get()), 0), 1)
+	}
 	sideW := math.Round(sidebarWidth * p)
 	avail := float64(winW) - sideW - 2*8 - 2 - 2*12
 	cols := int((avail + photoGap) / (photoMinW + photoGap))
@@ -2113,74 +2488,90 @@ func (a *app) timelineCols(c *ui.Context) int {
 
 // dayHeading heads a day of the timeline: its date and weekday, and what
 // it holds. It stays at the top of the list while its day scrolls under
-// it.
-func (a *app) dayHeading(c *ui.Context, f *feed, i int, d *timelineDay) {
-	t := c.Theme()
+// it, and asks for the day as it comes into view.
+func (a *app) dayHeading(f *feed, i int, d *timelineDay) {
+	c := ui.Current()
 	title, week := bucketTitle(d.key, time.Now())
 	if d.placeholder {
 		// The month has not split into its days yet: its heading names the
 		// month, not the first day of it.
 		title, week = bucketMonthTitle(d.bucket, time.Now()), ""
 	}
-	h := ui.Row(c).Height(40).AlignItems(ui.Center).Gap(8).Background(cardFace(t))
+	// A day the timeline shows loads as its heading comes into view. The
+	// next frame shows that it is on its way.
+	if !d.loaded && !d.loading && d.err == nil && d.bucket != "" {
+		a.loadDay(f, i)
+		c.After(0, a.changed)
+	}
+	h := ui.Row().Style(style.Height(40), style.Align(style.Center), style.Gap(8), style.Background(cardFace))
 	h.Children(func() {
-		ui.Text(c, title).FontSize(14).FontWeight(600)
-		if week != "" {
-			ui.Text(c, week).FontSize(11.5).TextColor(t.TextMuted)
-		}
-		ui.Spacer(c)
-		switch {
-		case d.err != nil:
-			ui.Text(c, locales.LoadFailedRetry()).FontSize(11.5).TextColor(t.Danger)
-		case d.loading && !d.loaded:
-			ui.Text(c, locales.CommonLoadingEllipsis()).FontSize(11.5).TextColor(t.TextMuted)
-		default:
-			ui.Text(c, locales.CountItems(d.count)).FontSize(11.5).TextColor(t.TextMuted)
-		}
+		ui.Text(title).Style(style.FontSize(14), style.FontWeight(600))
+		ui.Show(week != "", func() {
+			ui.Text(week).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+		})
+		ui.Spacer()
+		ui.Text(func() string {
+			a.rev.Get()
+			switch {
+			case d.err != nil:
+				return locales.LoadFailedRetry()
+			case d.loading && !d.loaded:
+				return locales.CommonLoadingEllipsis()
+			}
+			return locales.CountItems(d.count)
+		}).Style(style.FontSize(11.5), style.TextColor(func() style.Color {
+			a.rev.Get()
+			if d.err != nil {
+				return style.Palette.Danger
+			}
+			return style.Palette.TextMuted
+		}))
 	})
-	if d.err != nil && h.Clicked() {
+	h.OnClick(func() {
+		if d.err == nil {
+			return
+		}
 		d.err = nil
 		// A day that kept its photos while a fresh load failed loads
 		// them again.
 		d.reload = d.reload || d.loaded
 		a.loadDay(f, i)
-	}
+		a.changed()
+	})
 }
 
 // photoTile is one photo of the timeline, its thumbnail once it loads, and
 // for a video how long it runs. A click opens it on the image page, or,
 // while the timeline chooses, takes it into the selection or out of it.
-func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) {
-	t := c.Theme()
+func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
 	s := &a.main.selection
-	tile := ui.Box(c).Height(photoTileH).Radius(8).Clip().Background(t.SurfaceHover)
+	tile := ui.Box().Style(style.Height(photoTileH), style.Radius(8), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover))
 	var p *photo
 	if d.loaded && j < len(d.photos) {
 		p = d.photos[j]
 	}
-	chosen := p != nil && s.on && s.chosen.Has(p.ID)
 	// A press shows at once, rather than when the viewer opens.
-	// PressedButton leaves the hover flag alone, which Pressed reads to
-	// light the row: over a grid, that would rebuild the page as the
-	// pointer crosses each tile.
-	pressed := false
-	if b, ok := tile.PressedButton(); ok && b == 0 && p != nil {
-		pressed = true
-	}
+	pressed := ui.NewSignal(false)
 	if p != nil {
 		label := locales.TilePhotoNumber(j + 1)
 		if p.Video {
 			label = locales.TileVideoNumber(j + 1)
 		}
-		if chosen {
-			label += locales.CommonSelectedSuffix()
-		}
-		tile.Label(label).Cursor(ui.CursorPointer)
-		if s.on {
-			tile.Tooltip(locales.CommonSelect())
-		} else {
-			tile.Tooltip(locales.CommonView())
-		}
+		tile.Label(func() string {
+			a.rev.Get()
+			if s.on && s.chosen.Has(p.ID) {
+				return label + locales.CommonSelectedSuffix()
+			}
+			return label
+		})
+		tile.Tooltip(func() string {
+			a.rev.Get()
+			if s.on {
+				return locales.CommonSelect()
+			}
+			return locales.CommonView()
+		})
+		tile.Style(style.Cursor(style.CursorPointer))
 		// Only what the timeline shows has a thumbnail, and the cache
 		// keeps what it shows lately.
 		switch {
@@ -2189,119 +2580,119 @@ func (a *app) photoTile(c *ui.Context, f *feed, day int, d *timelineDay, j int) 
 		case !p.loading && !p.failed:
 			a.requestThumbnail(f, p)
 		}
+		tile.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button != 0 {
+				return
+			}
+			switch ev.Kind {
+			case ui.PointerPress:
+				pressed.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		})
 	}
-	switch {
-	case p != nil && p.Bm != nil:
-		tile.Children(func() {
-			img := ui.Image(c, p.Bm).Fill().Fit(ui.Cover)
+	tile.Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return p != nil && p.Bm != nil
+		}, func() {
+			img := ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
 			if !p.Video {
-				img.Transition(photoFlight(p.ID))
+				img.Style(ui.Animate(photoFlight(p.ID)))
 			}
-			switch {
-			case p.Video:
-				a.videoBadge(c, p.Duration)
-			case p.Live:
-				a.livePhotoBadge(c)
+			if p.Video {
+				a.videoBadge(p.Duration)
+			} else if p.Live {
+				a.livePhotoBadge()
 			}
+		}, func() {
+			icon := photosIcon
+			if p != nil {
+				if p.Video {
+					icon = playIcon
+				} else if p.Live {
+					icon = livePhotoIcon
+				}
+			}
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(icon).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted))
+			})
 		})
-	case p != nil && p.Video:
-		tile.Center().Children(func() {
-			ui.Icon(c, playIcon).Size(20, 20).TextColor(t.TextMuted)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return p != nil && p.Favorite && !f.source.favorites
+		}, func() {
+			a.favoriteBadge()
 		})
-	default:
-		icon := photosIcon
-		if p != nil && p.Live {
-			icon = livePhotoIcon
+		ui.Show(func() bool {
+			a.rev.Get()
+			return s.on && p != nil
+		}, func() {
+			a.photoSelectMark(p.ID)
+		})
+		ui.Show(pressed.Get, func() {
+			// Last, so that the marks beside it keep their places, and out
+			// of the pointer's way, so that the tile keeps the click.
+			ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGBA(0, 0, 0, 0.10))).IgnoreInput(true)
+		})
+	})
+	tile.OnClick(func() {
+		if p == nil {
+			return
 		}
-		tile.Center().Children(func() {
-			ui.Icon(c, icon).Size(20, 20).TextColor(t.TextMuted)
-		})
-	}
-	if p != nil && p.Favorite && !f.source.favorites {
-		tile.Children(func() { a.favoriteBadge(c) })
-	}
-	if s.on && p != nil {
-		tile.Children(func() { a.photoSelectMark(c, chosen) })
-	}
-	if pressed {
-		// Last, so that the marks beside it keep their places, and out of
-		// the pointer's way, so that the tile keeps the click.
-		tile.Children(func() {
-			ui.Box(c).Absolute().Fill().IgnoreInput(true).
-				Background(ui.RGBA(0, 0, 0, 0.10))
-		})
-	}
-	if p != nil && tile.Clicked() {
 		if s.on {
-			if chosen {
-				s.chosen.Remove(p.ID)
-			} else {
-				s.chosen.Add(p.ID)
-			}
+			s.chosen.Toggle(p.ID)
+			a.changed()
 			return
 		}
 		a.openPhoto(f, day, j)
-	}
+	})
 }
 
 // photoSelectMark marks a tile of the timeline's selection: an empty circle
 // on every tile, and over the chosen ones a check that springs up, and a
 // veil that dims the photo.
-func (a *app) photoSelectMark(c *ui.Context, chosen bool) {
-	t := c.Theme()
-	ui.Box(c.Key("select-dot")).Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.3)).Border(1, ui.RGBA(255, 255, 255, 0.85)).
+func (a *app) photoSelectMark(id string) {
+	s := &a.main.selection
+	ui.Box().Key("select-dot").Style(style.Position(style.Absolute), style.Left(6), style.Top(6), style.Width(20), style.Height(20), style.Radius(10), style.Background(style.RGBA(0, 0, 0, 0.3)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.85))).
 		IgnoreInput(true)
-	if !chosen {
-		return
-	}
-	veil := ui.Box(c.Key("select-veil")).Absolute().Fill().IgnoreInput(true).
-		Background(ui.RGBA(0, 0, 0, 0.18))
-	veil.Transition(ui.ElementTransition{
-		Animation:    &albumPickFade,
-		ExitDuration: 90 * time.Millisecond,
-		Enter:        &ui.Motion{},
-		Exit:         &ui.Motion{},
-	})
-	mark := ui.Box(c.Key("select-check")).Absolute().Left(6).Top(6).Size(20, 20).Radius(10).
-		Background(t.Accent).Center().IgnoreInput(true)
-	mark.Transition(ui.ElementTransition{
-		Animation:    &albumPickPop,
-		ExitDuration: 90 * time.Millisecond,
-		Enter:        &ui.Motion{Scale: 0.4},
-		Exit:         &ui.Motion{Scale: 0.6},
-	})
-	mark.Children(func() {
-		ui.Icon(c, checkIcon).Size(11, 11).TextColor(t.AccentText)
+	ui.Show(func() bool {
+		a.rev.Get()
+		return s.on && s.chosen.Has(id)
+	}, func() {
+		ui.Box().Key("select-veil").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGBA(0, 0, 0, 0.18)), selectVeil).IgnoreInput(true)
+		mark := ui.Box().Key("select-check").Style(style.Position(style.Absolute), style.Left(6), style.Top(6), style.Width(20), style.Height(20), style.Radius(10), style.Background(style.Palette.
+			Accent), style.Align(style.Center), style.Justify(style.Center), selectCheck).IgnoreInput(true)
+		mark.Children(func() {
+			ui.Icon(checkIcon).Style(style.Width(11), style.Height(11), style.TextColor(style.Palette.AccentText))
+		})
 	})
 }
 
 // favoriteBadge marks a favorite's tile as one; the favorites page leaves
 // it out, where every tile is a favorite's.
-func (a *app) favoriteBadge(c *ui.Context) {
-	ui.Box(c).Absolute().Right(6).Top(6).Size(20, 20).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label(locales.CommonFavorited()).Children(func() {
-		ui.Icon(c, favoritesOnIcon).Size(12, 12).TextColor(ui.Hex("#ffffff"))
+func (a *app) favoriteBadge() {
+	ui.Box().Style(style.Position(style.Absolute), style.Right(6), style.Top(6), style.Width(20), style.Height(20), style.Radius(10), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center), style.Justify(style.Center)).Label(locales.CommonFavorited()).Children(func() {
+		ui.Icon(favoritesOnIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Hex("#ffffff")))
 	})
 }
 
 // videoBadge marks a video tile, and how long it runs.
-func (a *app) videoBadge(c *ui.Context, ms int) {
-	ui.Row(c).Absolute().Left(6).Bottom(6).Height(20).Padding(0, 6).Gap(4).
-		Radius(10).Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, playIcon).Size(9, 9).TextColor(ui.Hex("#ffffff"))
+func (a *app) videoBadge(ms int) {
+	ui.Row().Style(style.Position(style.Absolute), style.Left(6), style.Bottom(6), style.Height(20), style.Padding(0, 6), style.Gap(4), style.Radius(10), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center)).Children(func() {
+		ui.Icon(playIcon).Style(style.Width(9), style.Height(9), style.TextColor(style.Hex("#ffffff")))
 		if ms > 0 {
-			ui.Text(c, durationLabel(ms)).FontSize(10.5).TextColor(ui.Hex("#ffffff"))
+			ui.Text(durationLabel(ms)).Style(style.FontSize(10.5), style.TextColor(style.Hex("#ffffff")))
 		}
 	})
 }
 
 // livePhotoBadge marks a live photo's tile: a still the server keeps a
 // video of, as the image page tells.
-func (a *app) livePhotoBadge(c *ui.Context) {
-	ui.Box(c).Absolute().Left(6).Bottom(6).Size(20, 20).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.55)).Center().Label(locales.CommonLivePhoto()).Children(func() {
-		ui.Icon(c, livePhotoIcon).Size(13, 13).TextColor(ui.Hex("#ffffff"))
+func (a *app) livePhotoBadge() {
+	ui.Box().Style(style.Position(style.Absolute), style.Left(6), style.Bottom(6), style.Width(20), style.Height(20), style.Radius(10), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center), style.Justify(style.Center)).Label(locales.CommonLivePhoto()).Children(func() {
+		ui.Icon(livePhotoIcon).Style(style.Width(13), style.Height(13), style.TextColor(style.Hex("#ffffff")))
 	})
 }
 
@@ -2316,7 +2707,9 @@ func (a *app) beginSelect() {
 	s.album = nil
 	s.chosen.Clear()
 	s.busy, s.action = false, ""
-	s.albumPick, s.trashAsk = false, false
+	s.albumPick.Set(false)
+	s.trashAsk.Set(false)
+	a.changed()
 }
 
 // selectionInAlbum tells that the selection chooses what an open album's
@@ -2335,7 +2728,9 @@ func (a *app) endSelect() {
 	s.chosen.Clear()
 	s.feed = nil
 	s.album = nil
-	s.albumPick, s.trashAsk = false, false
+	s.albumPick.Set(false)
+	s.trashAsk.Set(false)
+	a.changed()
 }
 
 // endSelectShown leaves choosing, and loads the section again if the server
@@ -2381,7 +2776,7 @@ func (a *app) allChosenFavorite() bool {
 func chosenAssets(s *selectState) ([]string, map[string]struct{}) {
 	ids := make([]string, 0, s.chosen.Len())
 	set := make(map[string]struct{}, s.chosen.Len())
-	for id := range s.chosen.All() {
+	for _, id := range s.chosen.Keys() {
 		ids = append(ids, id)
 		set[id] = struct{}{}
 	}
@@ -2440,86 +2835,100 @@ func (a *app) markFavorites(ids map[string]struct{}, favorite bool) {
 // selectBar is the bar of the timeline's selection, floating over the
 // bottom of the card, and the dialogs its actions open. It is built at the
 // card's level, so that it stays over the list as the list scrolls.
-func (a *app) selectBar(c *ui.Context) {
+func (a *app) selectBar() {
 	if !a.main.selection.on {
 		return
 	}
 	// Escape leaves the selection, unless a dialog or a focused field
 	// handles the key first.
-	ui.Overlay(c, func() {
-		esc := ui.Box(c)
-		if esc.OverlayShortcut(0, ui.KeyEscape) {
+	ui.Overlay(func() {
+		esc := ui.Box()
+		esc.OverlayShortcut(0, ui.KeyEscape, func() {
 			a.endSelectShown()
-		}
+		})
 	})
-	a.selectionBar(c)
-	a.selectionDialogs(c)
+	a.selectionBar()
+	a.selectionDialogs()
 }
 
 // selectionBar draws the floating bar: how many assets are chosen, and the
 // actions that take them all, on Liquid Glass as the albums' menus.
-func (a *app) selectionBar(c *ui.Context) {
-	t := c.Theme()
+func (a *app) selectionBar() {
 	s := &a.main.selection
-	n := s.chosen.Len()
 	// The glass lights its own rim but casts no shadow: over the photos,
 	// the shade gives it the depth it needs.
-	shade := ui.RGBA(0, 0, 0, 0.22)
-	if t.Dark {
-		shade = ui.RGBA(0, 0, 0, 0.5)
-	}
-	bar := ui.Row(c.Key("select-bar")).Absolute().Bottom(16).LeftPercent(50).
-		TranslatePercent(-50, 0).Height(selectionBarH).Padding(6, 8).Gap(2).
-		Radius(selectionBarH/2).AlignItems(ui.Center).Material(glass.Glass{}).
-		Shadow(0, 8, 24, 0, shade).
-		// It rises from the card's edge as it comes, and sinks as it goes,
-		// fading either way. It comes in without a blur, as the albums'
-		// menus do: MyGo paints a blurred element into a layer of its own,
-		// where the glass would read an empty backdrop and show as an
-		// opaque pane until the blur ends. Only where the bar is animates:
-		// its size shows at once, as the count and the buttons' words
-		// change it. Animating the size lays the content out at each width
-		// on the way, and the count, a fraction short of its words while
-		// the box grows, wraps to two lines and back.
-		Transition(ui.ElementTransition{
-			Animation: &selectBarMotion,
-			Position:  true,
-			Enter:     &ui.Motion{Y: 20},
-			Exit:      &ui.Motion{Y: 20},
-		})
+	//
+	// It rises from the card's edge as it comes, and sinks as it goes. It
+	// comes in without a blur, as the albums' menus do: MyGo paints a
+	// blurred element into a layer of its own, where the glass would read
+	// an empty backdrop and show as an opaque pane until the blur ends.
+	// Only where the bar is animates: its size shows at once, as the count
+	// and the buttons' words change it. Animating the size lays the content
+	// out at each width on the way, and the count, a fraction short of its
+	// words while the box grows, wraps to two lines and back.
+	bar := ui.Row().Key("select-bar").Style(style.Position(style.Absolute), style.Bottom(16), style.Left(style.Percent(50)),
+		style.Height(selectionBarH), style.Padding(6, 8), style.Gap(2), style.Radius(selectionBarH/2), style.Align(style.Center),
+		style.TranslatePercent(-50, 0),
+		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: selectionShade}),
+		style.Enter(style.TranslatePercent(-50, 20)),
+		style.Exit(style.TranslatePercent(-50, 20)),
+		ui.Animate(&ui.Transition{Animation: selectBarMotion, Pose: true})).
+		Material(glass.Glass{})
 	bar.Children(func() {
-		if s.busy {
-			ui.Spinner(c).Size(14, 14).Label(s.action)
-		}
-		count := ui.Text(c, locales.CountSelected(n)).FontSize(12.5).
-			FontWeight(600).Padding(0, 6).SingleLine()
-		if n > 0 {
-			count.TextColor(t.Accent)
-		} else {
-			count.TextColor(t.TextMuted)
-		}
-		ui.Box(c).Width(1).Height(18).Background(t.Text.Alpha(0.16))
+		ui.Show(func() bool {
+			a.rev.Get()
+			return s.busy
+		}, func() {
+			ui.Spinner().Style(style.Width(14), style.Height(14)).Label(s.action)
+		})
+		ui.Text(func() string {
+			return locales.CountSelected(s.chosen.Len())
+		}).Style(style.FontSize(12.5), style.FontWeight(600), style.Padding(0, 6), style.SingleLine(true), style.TextColor(func() style.Color {
+			if s.chosen.Len() > 0 {
+				return style.Palette.Accent
+			}
+			return style.Palette.TextMuted
+		}))
+		ui.Box().Style(style.Width(1), style.Height(18), style.Background(style.Palette.Text.Alpha(0.16)))
 		if s.album != nil {
 			// The page that chooses for an album acts on nothing but adding
 			// to it, which names the album.
-			a.selectionAction(c, addPhotosIcon, albumPickLabel(s.album.Name),
-				false, n == 0 || s.busy, func() { a.addChosenToAlbum(s.album) })
+			a.selectionAction(func() *ui.SVG { return addPhotosIcon }, func() string {
+				return albumPickLabel(s.album.Name)
+			}, false, func() bool {
+				a.rev.Get()
+				return s.chosen.Len() == 0 || s.busy
+			}, func() { a.addChosenToAlbum(s.album) })
 			return
 		}
-		disabled := n == 0 || s.busy
-		icon, label := favoritesIcon, locales.CommonFavorite()
-		if a.allChosenFavorite() {
-			icon, label = favoritesOnIcon, locales.CommonUnfavorite()
+		disabled := func() bool {
+			a.rev.Get()
+			return s.chosen.Len() == 0 || s.busy
 		}
-		a.selectionAction(c, icon, label, false, disabled, a.setChosenFavorite)
-		a.selectionAction(c, addPhotosIcon, locales.SelectionAddToAlbum(), false, disabled, a.openAlbumPick)
+		a.selectionAction(func() *ui.SVG {
+			if a.allChosenFavorite() {
+				return favoritesOnIcon
+			}
+			return favoritesIcon
+		}, func() string {
+			if a.allChosenFavorite() {
+				return locales.CommonUnfavorite()
+			}
+			return locales.CommonFavorite()
+		}, false, disabled, a.setChosenFavorite)
+		a.selectionAction(func() *ui.SVG { return addPhotosIcon }, func() string {
+			return locales.SelectionAddToAlbum()
+		}, false, disabled, a.openAlbumPick)
 		if a.selectionInAlbum() {
 			// The photos of an album's page can leave that album, which
 			// keeps them on the server.
-			a.selectionAction(c, minusPhotosIcon, locales.SelectionRemoveFromAlbum(), false, disabled,
-				a.removeChosenFromAlbum)
+			a.selectionAction(func() *ui.SVG { return minusPhotosIcon }, func() string {
+				return locales.SelectionRemoveFromAlbum()
+			}, false, disabled, a.removeChosenFromAlbum)
 		}
-		a.selectionAction(c, deleteIcon, locales.SelectionTrash(), true, disabled, a.askTrashChosen)
+		a.selectionAction(func() *ui.SVG { return deleteIcon }, func() string {
+			return locales.SelectionTrash()
+		}, true, disabled, a.askTrashChosen)
 	})
 }
 
@@ -2534,89 +2943,95 @@ func albumPickLabel(name string) string {
 
 // selectionAction is a button of the bar: its glyph and its words on the
 // glass, quiet until the pointer comes, and in the warning's color for the
-// one that removes.
-func (a *app) selectionAction(c *ui.Context, icon *ui.SVG, label string, danger, disabled bool, fn func()) {
-	t := c.Theme()
-	_, _, _, hover, press := glassControlFaces(t)
-	b := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(16).
+// one that removes. The glyph, the words and whether it acts follow the
+// selection as they change.
+func (a *app) selectionAction(icon func() *ui.SVG, label func() string, danger bool, disabled func() bool, fn func()) {
+	_, _, _, hover, press := glassControlFaces()
+	b := ui.ButtonBase().Style(style.Height(32), style.Padding(0, 10), style.Gap(6), style.Radius(16), style.Align(style.Center),
+		style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).
 		Label(label).Tooltip(label).Disabled(disabled)
-	b.AlignItems(ui.Center)
-	switch {
-	case b.Pressed():
-		b.Background(press)
-	case b.Hovered():
-		b.Background(hover)
-	}
-	ink := t.Text.Alpha(0.86)
+	ink := style.Palette.Text.Alpha(0.86)
 	if danger {
-		ink = t.Danger
+		ink = style.Palette.Danger
 	}
 	b.Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(ink)
-		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ink).SingleLine()
+		ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(ink))
+		ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(ink), style.SingleLine(true))
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		fn()
-	}
+	})
 }
 
 // selectionDialogs shows what the bar's actions ask: the albums the chosen
 // assets can be added to, and the alert before they go to the trash.
-func (a *app) selectionDialogs(c *ui.Context) {
+func (a *app) selectionDialogs() {
 	s := &a.main.selection
-	if s.trashAsk {
-		title := locales.MoveToTrashTitle(s.chosen.Len())
-		if ui.AlertDialog(c, &s.trashAsk, title,
-			locales.MoveToTrashDetail(),
-			locales.CommonCancel(), locales.SelectionTrash()) == 1 {
-			a.trashChosen()
-		}
-	}
-	if s.albumPick {
-		a.selectionAlbumDialog(c)
-	}
+	ui.AlertDialog(s.trashAsk, func() string {
+		return locales.MoveToTrashTitle(s.chosen.Len())
+	}, locales.MoveToTrashDetail(),
+		ui.AlertButton{Label: locales.CommonCancel()},
+		ui.AlertButton{Label: locales.SelectionTrash(), Destructive: true, OnClick: a.trashChosen})
+	ui.Dialog(s.albumPick, func(panel ui.Element) {
+		a.selectionAlbumDialog(panel)
+	})
 }
 
 // selectionAlbumDialog lists the albums the chosen assets can be added to.
-func (a *app) selectionAlbumDialog(c *ui.Context) {
+func (a *app) selectionAlbumDialog(panel ui.Element) {
+	c := ui.Current()
 	s := &a.main.selection
 	f := &a.main.albums
-	t := c.Theme()
-	ui.Modal(c, &s.albumPick, func() {
-		winW, winH := c.Size()
-		// The dialog grows with the albums it lists, up to eight rows, so
-		// that a few do not sit in a tall empty panel.
+
+	// The dialog grows with the albums it lists, up to eight rows, so that
+	// a few do not sit in a tall empty panel.
+	panel.Style(style.Dynamic(func() style.Attr {
+		a.rev.Get()
+		winW, winH := c.Size().Get().Width, c.Size().Get().Height
 		rows := float32(min(max(len(f.albums), 3), 8))
 		height := min(max(96+rows*40, 240), 420)
 		height = min(height, winH-120)
-		ui.Column(c).Width(min(float32(360), winW-96)).Height(height).
-			Gap(10).Children(func() {
-			ui.Text(c, locales.AddToAlbumTitle(s.chosen.Len())).
-				FontSize(15).FontWeight(600).SingleLine().Ellipsis("…")
-			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
-				switch {
-				case f.err != nil:
-					a.dialogMessage(c, locales.LoadAlbumsFailed(f.err.Error()),
-						t.Danger, locales.CommonRetry(), func() { a.loadAlbums(f) })
-				case !f.loaded:
-					ui.Column(c).Fill().Center().Gap(8).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Spinner(c).Label(locales.LoadingAlbums())
-							ui.Text(c, locales.LoadingAlbumsEllipsis()).FontSize(12).TextColor(t.TextMuted)
+		return style.Of(style.Width(min(360, winW-96)), style.Height(height))
+	}))
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(10)).Children(func() {
+		ui.Text(func() string {
+			return locales.AddToAlbumTitle(s.chosen.Len())
+		}).Style(style.FontSize(15), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return f.err != nil
+			}, func() {
+				a.dialogMessage(locales.LoadAlbumsFailed(f.err.Error()),
+					style.Palette.Danger, locales.CommonRetry(), func() { a.loadAlbums(f) })
+			}, func() {
+				ui.Show(func() bool {
+					a.rev.Get()
+					return !f.loaded
+				}, func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Spinner().Label(locales.LoadingAlbums())
+							ui.Text(locales.LoadingAlbumsEllipsis()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 						})
 					})
-				case len(f.albums) == 0:
-					a.dialogMessage(c, locales.NoAlbumsCreate(),
-						t.TextMuted, "", nil)
-				default:
-					a.selectionAlbumList(c, f)
-				}
+				}, func() {
+					ui.Show(func() bool {
+						a.rev.Get()
+						return len(f.albums) == 0
+					}, func() {
+						a.dialogMessage(locales.NoAlbumsCreate(),
+							style.Palette.TextMuted, "", nil)
+					}, func() {
+						a.selectionAlbumList(f)
+					})
+				})
 			})
-			ui.Row(c).Height(30).AlignItems(ui.Center).Children(func() {
-				ui.Spacer(c)
-				if ui.Button(c, locales.CommonCancel()).Clicked() {
-					s.albumPick = false
-				}
+		})
+		ui.Row().Style(style.Height(30), style.Align(style.Center)).Children(func() {
+			ui.Spacer()
+			ui.Button(locales.CommonCancel()).OnClick(func() {
+				s.albumPick.Set(false)
 			})
 		})
 	})
@@ -2624,37 +3039,27 @@ func (a *app) selectionAlbumDialog(c *ui.Context) {
 
 // selectionAlbumList is the dialog's list of albums: a click adds the
 // chosen assets to the one clicked.
-func (a *app) selectionAlbumList(c *ui.Context, f *feed) {
-	t := c.Theme()
-	s := &a.main.selection
-	ui.List(c, &s.albumPickList, len(f.albums), func(i int) {
-		al := f.albums[i]
-		row := ui.Row(c).Height(40).Padding(0, 8).Gap(10).Radius(8).
-			AlignItems(ui.Center).Cursor(ui.CursorPointer).
+func (a *app) selectionAlbumList(f *feed) {
+	ui.List(func() []*album {
+		a.rev.Get()
+		return f.albums
+	}, func(al *album) string { return al.ID }, func(al *album, _ ui.ListRow) {
+		row := ui.Row().Style(style.Height(40), style.Padding(0, 8), style.Gap(10), style.Radius(8), style.Align(style.Center), style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			style.Pressed(style.Background(style.Palette.SurfacePressed))).
 			Label(locales.AlbumAddTo(al.Name))
-		pressed := false
-		if b, ok := row.PressedButton(); ok && b == 0 {
-			pressed = true
-		}
-		switch {
-		case pressed:
-			row.Background(t.SurfacePressed)
-		case row.Hovered():
-			row.Background(t.SurfaceHover)
-		}
 		row.Children(func() {
-			ui.Box(c).Size(26, 26).Radius(6).Background(t.SurfaceHover).Center().Children(func() {
-				ui.Icon(c, albumsIcon).Size(14, 14).TextColor(t.TextMuted)
+			ui.Box().Style(style.Width(26), style.Height(26), style.Radius(6), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(albumsIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
 			})
-			ui.Text(c, al.Name).FontSize(13).SingleLine().Ellipsis("…").
-				Shrink(1).MinWidth(0)
-			ui.Spacer(c)
-			ui.Text(c, locales.CountItems(al.Count)).FontSize(11.5).TextColor(t.TextMuted)
+			ui.Text(al.Name).Style(style.FontSize(13), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+			ui.Spacer()
+			ui.Text(locales.CountItems(al.Count)).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			a.addChosenToAlbum(al)
-		}
-	}).Grow(1)
+		})
+	}).Style(style.Grow(1))
 }
 
 // setChosenFavorite marks the chosen assets as favorites, or takes the mark
@@ -2674,6 +3079,7 @@ func (a *app) setChosenFavorite() {
 	} else {
 		s.action = locales.Unfavoriting()
 	}
+	a.changed()
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectFavoriteEcho(ids, favorite)
 	go func() {
@@ -2713,7 +3119,8 @@ func (a *app) askTrashChosen() {
 	if s.busy || s.chosen.Len() == 0 {
 		return
 	}
-	s.trashAsk = true
+	s.trashAsk.Set(true)
+	a.changed()
 }
 
 // trashChosen moves the chosen assets to the server's trash, and takes them
@@ -2727,6 +3134,7 @@ func (a *app) trashChosen() {
 	s.seq++
 	seq := s.seq
 	s.busy, s.action = true, locales.MovingToTrash()
+	a.changed()
 	base, token := a.login.serverURL, a.login.user.Token
 	go func() {
 		err := moveAssetsToTrash(base, token, ids)
@@ -2754,11 +3162,11 @@ func (a *app) openAlbumPick() {
 	if s.busy || s.chosen.Len() == 0 {
 		return
 	}
-	s.albumPick = true
-	s.albumPickList = ui.ListState{}
+	s.albumPick.Set(true)
 	if f := &a.main.albums; (!f.loaded || f.stale) && !f.loading && f.err == nil {
 		a.loadAlbums(f)
 	}
+	a.changed()
 }
 
 // addChosenToAlbum adds the assets of the selection to the album clicked in
@@ -2770,10 +3178,11 @@ func (a *app) addChosenToAlbum(al *album) {
 	}
 	ids, _ := chosenAssets(s)
 	name := al.Name
-	s.albumPick = false
+	s.albumPick.Set(false)
 	s.seq++
 	seq := s.seq
 	s.busy, s.action = true, locales.AddingToAlbum()
+	a.changed()
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectAlbumEcho(al.ID)
 	go func() {
@@ -2812,6 +3221,7 @@ func (a *app) removeChosenFromAlbum() {
 	s.seq++
 	seq := s.seq
 	s.busy, s.action = true, locales.RemovingFromAlbum()
+	a.changed()
 	base, token := a.login.serverURL, a.login.user.Token
 	a.expectAlbumEcho(al.ID)
 	go func() {
@@ -2846,28 +3256,6 @@ func (a *app) removeChosenFromAlbum() {
 			}
 		})
 	}()
-}
-
-// loadShownDays loads the days the timeline shows, and those just past its
-// end, so that a scroll finds them ready; a day a refresh kept loads again
-// when it is shown.
-func (a *app) loadShownDays(f *feed, starts []int) {
-	first, last := f.list.Visible()
-	if last < first {
-		// Nothing laid out yet: the top of the timeline shows.
-		a.loadDay(f, 0)
-		return
-	}
-	ahead := last + 8
-	for i := range f.days {
-		if starts[i] > ahead {
-			break
-		}
-		if starts[i+1] <= first {
-			continue
-		}
-		a.loadDay(f, i)
-	}
 }
 
 // loadDay loads the bucket of the timeline a day, or the stand-in month of
@@ -2971,208 +3359,231 @@ func bucketRange(days []*timelineDay, bucket string) (int, int) {
 // albumFilterW is how wide the field that filters the albums by name is.
 const albumFilterW = 260
 
-// albumsPage shows the grid of albums, under the field that narrows it to
-// the albums whose names hold what is typed.
-func (a *app) albumsPage(c *ui.Context, f *feed) {
-	t := c.Theme()
-	q := strings.ToLower(strings.TrimSpace(a.main.albumQuery))
-	shown := f.albums
-	if q != "" {
-		shown = make([]*album, 0, len(f.albums))
-		for _, al := range f.albums {
-			if strings.Contains(strings.ToLower(al.Name), q) {
-				shown = append(shown, al)
-			}
+// gridAlbums are the albums of the grid whose names hold what the filter
+// field says.
+func (a *app) gridAlbums(f *feed) []*album {
+	q := strings.ToLower(strings.TrimSpace(a.main.albumQuery.Get()))
+	if q == "" {
+		return f.albums
+	}
+	out := make([]*album, 0, len(f.albums))
+	for _, al := range f.albums {
+		if strings.Contains(strings.ToLower(al.Name), q) {
+			out = append(out, al)
 		}
 	}
-	ui.Column(c).Fill().Children(func() {
-		a.albumDialogs(c)
-		ui.Row(c).Height(28).Margin(12, 12, 0, 12).Children(func() {
-			ui.SearchField(c.Key("album-filter"), &a.main.albumQuery).
-				Width(albumFilterW).Radius(14).
-				Placeholder(locales.AlbumFilter()).Label(locales.AlbumFilter())
+	return out
+}
+
+// albumsPage shows the grid of albums, under the field that narrows it to
+// the albums whose names hold what is typed.
+func (a *app) albumsPage(f *feed) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		a.albumDialogs()
+		ui.Row().Style(style.Height(28), style.Margin(12, 12, 0, 12)).Children(func() {
+			ui.SearchField(a.main.albumQuery).
+				Placeholder(locales.AlbumFilter()).Key("album-filter").
+				Style(style.Width(albumFilterW), style.Radius(14)).
+				Label(locales.AlbumFilter())
 		})
-		if len(shown) == 0 {
-			ui.Column(c).Grow(1).Center().Gap(6).Padding(24).Children(func() {
-				ui.Text(c, locales.SearchNoMatchingAlbums()).FontSize(15).FontWeight(600)
-				ui.Text(c, locales.AlbumFilterEmpty()).FontSize(12.5).
-					TextColor(t.TextMuted).MaxWidth(400).TextAlign(ui.Center)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return len(a.gridAlbums(f)) == 0
+		}, func() {
+			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Padding(24)).Children(func() {
+				ui.Text(locales.SearchNoMatchingAlbums()).Style(style.FontSize(15), style.FontWeight(600))
+				ui.Text(locales.AlbumFilterEmpty()).Style(style.FontSize(12.5), style.TextColor(style.Palette.
+					TextMuted), style.MaxWidth(400), style.TextAlign(style.Center))
 			})
-			return
-		}
-		a.albumGrid(c, f, shown)
+		}, func() {
+			a.albumGrid(f)
+		})
 	})
 }
 
 // albumGrid shows the albums of the grid: a cover, a name and its count.
 // A click opens the album's days; a press dims its cover at once.
-func (a *app) albumGrid(c *ui.Context, f *feed, albums []*album) {
-	t := c.Theme()
-	ui.GridView(c, &f.grid, len(albums), 168, 176, func(i int) {
-		al := albums[i]
-		cell := ui.Column(c).Fill().Gap(4).Label(al.Name).Cursor(ui.CursorPointer)
-		pressed := false
-		if b, ok := cell.PressedButton(); ok && b == 0 {
-			pressed = true
-		}
-		cell.Children(func() {
-			cover := ui.Box(c).Grow(1).MinHeight(0).Radius(10).Clip().Background(t.SurfaceHover)
-			if al.Bm != nil {
-				cover.Children(func() { ui.Image(c, al.Bm).Fill().Fit(ui.Cover) })
-			} else {
-				cover.Center().Children(func() {
-					ui.Icon(c, albumsIcon).Size(20, 20).TextColor(t.TextMuted)
-				})
+func (a *app) albumGrid(f *feed) {
+	ui.GridView(func() []*album {
+		a.rev.Get()
+		return a.gridAlbums(f)
+	}, func(al *album) string { return al.ID }, func(al *album, _ ui.ListRow) {
+		cell := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(4), style.Cursor(style.CursorPointer)).Label(al.Name)
+		pressed := ui.NewSignal(false)
+		cover := ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Radius(10), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover))
+		cover.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button != 0 {
+				return
 			}
-			if pressed {
-				cover.Children(func() {
-					ui.Box(c).Absolute().Fill().IgnoreInput(true).
-						Background(ui.RGBA(0, 0, 0, 0.10))
-				})
+			switch ev.Kind {
+			case ui.PointerPress:
+				pressed.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
 			}
-			ui.Text(c, al.Name).FontSize(12.5).FontWeight(500).SingleLine().Ellipsis("…")
-			ui.Text(c, locales.CountItems(al.Count)).FontSize(11).TextColor(t.TextMuted)
 		})
-		a.albumContextMenu(c, cell, al)
-		if cell.Clicked() {
+		cell.Children(func() {
+			cover.Children(func() {
+				ui.Show(func() bool {
+					a.rev.Get()
+					return al.Bm != nil
+				}, func() {
+					ui.Image(al.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+				}, func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(albumsIcon).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted))
+					})
+				})
+				ui.Show(pressed.Get, func() {
+					ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGBA(0, 0, 0, 0.10))).IgnoreInput(true)
+				})
+			})
+			ui.Text(al.Name).Style(style.FontSize(12.5), style.FontWeight(500), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(func() string {
+				a.rev.Get()
+				return locales.CountItems(al.Count)
+			}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+		})
+		a.albumContextMenu(cell, al)
+		cell.OnClick(func() {
 			a.openAlbum(al)
-		}
-	}).Grow(1).
-		// The scroll view starts clear of the field above it, the bar with
-		// it, while its albums keep their room from the card's edges.
-		Margin(12, 0, 0, 0).Padding(0, 12, 12, 12)
+		})
+	}).CellSize(168, 176).Style(style.Grow(1), style.Margin(12, 0, 0, 0), style.Padding(0, 12, 12, 12))
 }
 
 // albumContextMenu gives an album of the grid its context menu, drawn in
 // the window on Liquid Glass: uploading photos from disk, adding photos
 // already on the server, and the changes that need the server.
-func (a *app) albumContextMenu(c *ui.Context, target ui.Element, al *album) {
-	if al.menuOpen && a.main.albumMenu != al.ID {
-		// Another album's menu opened since: this one closes.
-		al.menuOpen = false
-	}
-	if al.menuOpen {
-		// While the menu shows, a press anywhere else only closes it, as a
-		// menu of the platform's does: the shield, built before the panel
-		// in the overlay, takes that press, so nothing under the pointer
-		// is chosen, and the pointer's hover freezes with it.
-		ui.Overlay(c, func() {
-			shield := ui.Box(c).Absolute().Fill()
-			if shield.Pressed() {
-				al.menuOpen = false
-				a.main.albumMenu = ""
-			}
-		})
-	}
-	m := ui.ContextMenuBase(c, target, &al.menuOpen)
+func (a *app) albumContextMenu(target ui.Element, al *album) {
+	m := ui.ContextMenuBase(target, al.menu())
+	// Another album's menu opened since: this one closes.
+	ui.Watch(al.menu().Get, func(open, _ bool) {
+		if !open {
+			return
+		}
+		if prev := a.main.albumMenu; prev != nil && prev != al {
+			prev.menu().Set(false)
+		}
+		a.main.albumMenu = al
+	})
 	m.Popup(func(panel ui.Element) {
-		a.main.albumMenu = al.ID
-		a.albumMenuPanel(c, m, panel, al)
+		a.albumMenuPanel(m, panel, al)
 	})
 }
+
+// albumMenuShade is the shade an album's menu casts over the grid, deeper
+// in the dark.
+var albumMenuShade = style.LightDark(style.RGBA(0, 0, 0, 0.22), style.RGBA(0, 0, 0, 0.5))
 
 // albumMenuPanel fills the glass of an album's context menu with its items:
 // each a glyph and its name, the last to delete the album in the warning's
 // color.
-func (a *app) albumMenuPanel(c *ui.Context, m ui.MenuParts, panel ui.Element, al *album) {
-	t := c.Theme()
+func (a *app) albumMenuPanel(m *ui.MenuParts, panel ui.Element, al *album) {
 	// The glass lights its own rim but casts no shadow, as the system's
 	// does not: over the busy grid, the shade gives it the depth it needs.
-	shade := ui.RGBA(0, 0, 0, 0.22)
-	if t.Dark {
-		shade = ui.RGBA(0, 0, 0, 0.5)
-	}
-	panel.Padding(5).Gap(1).MinWidth(188).Radius(14).Material(glass.Glass{}).
-		Shadow(0, 10, 30, 0, shade).
-		// It grows out of the point it opened at, as a menu does from the
-		// pointer. It comes in by scale and fade, never a blur: MyGo paints
-		// a blurred element into a layer of its own, where the glass would
-		// read an empty backdrop and show as an opaque pane until the blur
-		// ends.
-		TransformOrigin(0, 0).
-		Transition(ui.ElementTransition{
-			Animation: &albumMenuMotion,
-			Enter:     &ui.Motion{Scale: 0.92},
-		})
+	//
+	// It grows out of the point it opened at, as a menu does from the
+	// pointer. It comes in by scale and fade, never a blur: MyGo paints
+	// a blurred element into a layer of its own, where the glass would
+	// read an empty backdrop and show as an opaque pane until the blur
+	// ends.
+	panel.Style(style.Padding(5), style.Gap(1), style.MinWidth(188), style.Radius(14),
+		style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: 0, Color: albumMenuShade}),
+		style.Origin(0, 0),
+		style.Enter(style.Scale(0.92), style.Opacity(0)),
+		style.Exit(style.Scale(0.92), style.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: albumMenuMotion, Pose: true, Opacity: true, Colors: true, Shadow: true})).
+		Material(glass.Glass{})
 	panel.Children(func() {
-		a.albumMenuItem(c, m, uploadIcon, locales.AlbumUploadLocal(), t.Text, func() { a.beginAlbumUpload(al) })
-		a.albumMenuItem(c, m, addPhotosIcon, locales.AlbumAddPhotosMenu(), t.Text, func() { a.beginAlbumAdd(al) })
-		ui.Box(c).Height(1).AlignSelf(ui.Stretch).Margin(4, 2).
-			Background(t.Border.Alpha(0.7))
-		a.albumMenuItem(c, m, renameIcon, locales.AlbumRenameMenu(), t.Text, func() { a.beginAlbumRename(al) })
-		a.albumMenuItem(c, m, deleteIcon, locales.AlbumDeleteMenu(), t.Danger, func() { a.beginAlbumDelete(al) })
+		a.albumMenuItem(m, uploadIcon, locales.AlbumUploadLocal(), style.Palette.Text, func() { a.beginAlbumUpload(al) })
+		a.albumMenuItem(m, addPhotosIcon, locales.AlbumAddPhotosMenu(), style.Palette.Text, func() { a.beginAlbumAdd(al) })
+		ui.Box().Style(style.Height(1), style.AlignSelf(style.Stretch), style.Margin(4, 2), style.Background(style.Palette.
+			Border.Alpha(0.7)))
+		a.albumMenuItem(m, renameIcon, locales.AlbumRenameMenu(), style.Palette.Text, func() { a.beginAlbumRename(al) })
+		a.albumMenuItem(m, deleteIcon, locales.AlbumDeleteMenu(), style.Palette.Danger, func() { a.beginAlbumDelete(al) })
 	})
 }
 
 // albumMenuItem is one item of the album menu: a glyph, a name, and a
 // highlight that reads on the glass. The pointer going down on it deepens
 // the highlight at once, before the choice lands on release.
-func (a *app) albumMenuItem(c *ui.Context, m ui.MenuParts, icon *ui.SVG, label string, ink ui.Color, fn func()) {
-	t := c.Theme()
-	_, _, _, hover, press := glassControlFaces(t)
-	item := m.Item().Height(30).Padding(0, 9).Gap(9).Radius(8).AlignItems(ui.Center)
-	pressed := false
-	if b, ok := item.PressedButton(); ok && b == 0 {
-		pressed = true
-	}
-	switch {
-	case pressed:
-		item.Background(press)
-	case item.Highlighted():
-		item.Background(hover)
-	}
+func (a *app) albumMenuItem(m *ui.MenuParts, icon *ui.SVG, label string, ink style.Color, fn func()) {
+	_, _, _, hover, press := glassControlFaces()
+	item := m.Item().Style(style.Height(30), style.Padding(0, 9), style.Gap(9), style.Radius(8), style.Align(style.Center),
+		style.Hover(style.Background(hover)), style.Focused(style.Background(hover)),
+		style.Pressed(style.Background(press)))
 	item.Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(ink.Alpha(0.75))
-		ui.Text(c, label).FontSize(13).TextColor(ink)
+		ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(ink.Alpha(0.75)))
+		ui.Text(label).Style(style.FontSize(13), style.TextColor(ink))
 	})
-	if item.Clicked() {
-		fn()
-	}
+	item.OnClick(fn)
 }
 
 // beginAlbumDelete asks before an album of the grid is deleted.
 func (a *app) beginAlbumDelete(al *album) {
 	d := &a.main.albumDelete
-	d.album, d.open = al, true
+	d.album = al
+	d.open.Set(true)
+	a.changed()
 }
 
 // albumDialogs shows the dialogs of the albums page: the alert asking to
 // delete an album, and the dialog renaming one.
-func (a *app) albumDialogs(c *ui.Context) {
+func (a *app) albumDialogs() {
 	d := &a.main.albumDelete
-	if d.album != nil {
-		al := d.album
-		switch ui.AlertDialog(c, &d.open, locales.AlbumDeleteTitle(al.Name),
-			locales.AlbumDeleteDetail(), locales.CommonCancel(), locales.CommonDelete()) {
-		case 1:
-			d.album = nil
-			a.deleteAlbum(al)
-		case 0, ui.AlertDismissed:
-			d.album = nil
+	ui.AlertDialog(d.open, func() string {
+		a.rev.Get()
+		if d.album == nil {
+			return ""
 		}
-	}
-	t := c.Theme()
-	r := &a.main.albumRename
-	ui.Modal(c, &r.open, func() {
-		ui.Column(c).Width(320).Gap(10).Children(func() {
-			ui.Text(c, locales.AlbumRenameTitle()).FontSize(15).FontWeight(600)
-			ui.Field(c, locales.AlbumName(), func() {
-				ui.TextInput(c, &r.value).AutoFocus().Disabled(r.busy).
-					OnSubmit(a.saveAlbumRename)
-			}).Error(r.err)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, locales.CommonCancel()).Disabled(r.busy).Clicked() {
-					r.open = false
-				}
-				ui.PrimaryButton(c, locales.CommonSave()).Disabled(r.busy).
-					OnClick(a.saveAlbumRename)
-			})
-			if r.busy {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Label(locales.AlbumRenaming())
-					ui.Text(c, locales.AlbumRenamingEllipsis()).FontSize(12).TextColor(t.TextMuted)
-				})
+		return locales.AlbumDeleteTitle(d.album.Name)
+	}, locales.AlbumDeleteDetail(),
+		ui.AlertButton{Label: locales.CommonCancel()},
+		ui.AlertButton{Label: locales.CommonDelete(), Destructive: true, OnClick: func() {
+			al := d.album
+			d.album = nil
+			if al != nil {
+				a.deleteAlbum(al)
 			}
+		}})
+
+	r := &a.main.albumRename
+	ui.Dialog(r.open, func(panel ui.Element) {
+		panel.Style(style.Width(320))
+		ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			ui.Text(locales.AlbumRenameTitle()).Style(style.FontSize(15), style.FontWeight(600))
+			ui.Field(locales.AlbumName(), func() {
+				ui.TextInput(r.value).
+					OnSubmit(a.saveAlbumRename).AutoFocus().Disabled(func() bool {
+					a.rev.Get()
+					return r.busy
+				})
+
+			}).Error(func() string {
+				a.rev.Get()
+				return r.err
+			})
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Button(locales.CommonCancel()).Disabled(func() bool {
+					a.rev.Get()
+					return r.busy
+				}).OnClick(func() {
+					r.open.Set(false)
+				})
+				ui.PrimaryButton(locales.CommonSave()).Disabled(func() bool {
+					a.rev.Get()
+					return r.busy
+				}).OnClick(a.saveAlbumRename)
+			})
+			ui.Show(func() bool {
+				a.rev.Get()
+				return r.busy
+			}, func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Spinner().Label(locales.AlbumRenaming())
+					ui.Text(locales.AlbumRenamingEllipsis()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				})
+			})
 		})
 	})
 }
@@ -3180,7 +3591,13 @@ func (a *app) albumDialogs(c *ui.Context) {
 // beginAlbumRename opens the dialog that renames an album of the grid.
 func (a *app) beginAlbumRename(al *album) {
 	r := &a.main.albumRename
-	*r = albumRenameState{open: true, album: al, value: al.Name, seq: r.seq + 1}
+	r.album = al
+	r.value.Set(al.Name)
+	r.err = ""
+	r.busy = false
+	r.seq++
+	r.open.Set(true)
+	a.changed()
 }
 
 // saveAlbumRename gives the album the typed name, through the server.
@@ -3189,19 +3606,21 @@ func (a *app) saveAlbumRename() {
 	if r.album == nil || r.busy || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
-	name := strings.TrimSpace(r.value)
+	name := strings.TrimSpace(r.value.Peek())
 	if name == "" {
 		r.err = locales.AlbumNameRequired()
+		a.changed()
 		return
 	}
 	if name == r.album.Name {
-		r.open = false
+		r.open.Set(false)
 		return
 	}
 	base, token, id := a.login.serverURL, a.login.user.Token, r.album.ID
 	r.seq++
 	seq := r.seq
 	r.busy, r.err = true, ""
+	a.changed()
 	a.expectAlbumEcho(id)
 	go func() {
 		err := renameAlbumOnServer(base, token, id, name)
@@ -3226,7 +3645,8 @@ func (a *app) saveAlbumRename() {
 				// again when it ends.
 				f.stale = true
 			}
-			r.album, r.open = nil, false
+			r.album = nil
+			r.open.Set(false)
 			a.notice = locales.AlbumRenamed()
 		})
 	}()
@@ -3265,8 +3685,8 @@ func (a *app) deleteAlbum(al *album) {
 // for the album: the user's timeline, in place of the section, with its
 // choice on.
 func (a *app) beginAlbumAdd(al *album) {
-	al.menuOpen = false
-	a.main.albumMenu = ""
+	al.menu().Set(false)
+	a.main.albumMenu = nil
 	a.endSelect()
 	f := &a.main.photos
 	if !f.loaded && !f.loading && f.err == nil {
@@ -3280,12 +3700,11 @@ func (a *app) beginAlbumAdd(al *album) {
 
 // dialogMessage shows what a dialog has to tell in place of its content,
 // and a button that retries a load that failed.
-func (a *app) dialogMessage(c *ui.Context, msg string, ink ui.Color, action string, fn func()) {
-	ui.Column(c).Fill().Center().Gap(10).Padding(24).Children(func() {
-		ui.Text(c, msg).FontSize(12.5).TextColor(ink).MaxWidth(460).
-			TextAlign(ui.Center)
+func (a *app) dialogMessage(msg string, ink style.Color, action string, fn func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(24)).Children(func() {
+		ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(ink), style.MaxWidth(460), style.TextAlign(style.Center))
 		if action != "" && fn != nil {
-			ui.Button(c, action).OnClick(fn)
+			ui.Button(action).OnClick(fn)
 		}
 	})
 }
@@ -3297,187 +3716,269 @@ const uploadRowH = 52
 // one's state, how far it came, and how it ended. The panel stays while the
 // rest of the window is used; the title bar's upload tasks button shows and
 // hides it, and clearing the tasks removes both.
-func (a *app) uploadTasks(c *ui.Context, anchor ui.Element) {
+func (a *app) uploadTasks(anchor ui.Element) {
+	c := ui.Current()
 	u := &a.main.upload
-	if !u.open || len(u.files) == 0 || !anchor.Valid() {
-		return
-	}
-	t := c.Theme()
-	winW, winH := c.Size()
-	rows := float32(min(max(len(u.files), 3), 8))
-	width := min(float32(400), winW-64)
-	height := min(max(120+rows*uploadRowH, 280), 540)
-	height = min(height, winH-140)
-	// The glass lights its own rim but casts no shadow: over the window,
-	// the shade gives it the depth it needs.
-	shade := ui.RGBA(0, 0, 0, 0.22)
-	if t.Dark {
-		shade = ui.RGBA(0, 0, 0, 0.5)
-	}
-	ui.Overlay(c, func() {
-		panel := ui.Column(c.Key("upload-tasks")).Width(width).Height(height).
-			Padding(12).Gap(10).Radius(16).Material(glass.Glass{}).
-			Shadow(0, 10, 30, 0, shade).
-			AttachTo(anchor, ui.AnchorBottomLeft, ui.AnchorTopLeft).
-			Margin(6, 0, 0, 0).AttachEdgeMargin(12).
-			// It grows out of the button it hangs from and fades as it
-			// comes and goes. No blur: MyGo paints a blurred element into
-			// a layer of its own, where the glass would read an empty
-			// backdrop and show as an opaque pane until the blur ends.
-			TransformOrigin(0, 0).
-			Transition(ui.ElementTransition{
-				Animation:    &albumMenuMotion,
-				Enter:        &ui.Motion{Scale: 0.94},
-				Exit:         &ui.Motion{Scale: 0.96},
-				ExitDuration: 120 * time.Millisecond,
-				ExitEase:     ui.EaseOut,
-			})
+	ui.PopoverBase(anchor, u.open, func(panel ui.Element) {
+		// It grows out of the button it hangs from and fades as it comes
+		// and goes. No blur: MyGo paints a blurred element into a layer of
+		// its own, where the glass would read an empty backdrop and show
+		// as an opaque pane until the blur ends.
+		panel.Style(style.Dynamic(func() style.Attr {
+			winW, winH := c.Size().Get().Width, c.Size().Get().Height
+			rows := float32(min(max(len(u.files), 3), 8))
+			width := min(float32(400), winW-64)
+			height := min(max(120+rows*uploadRowH, 280), 540)
+			height = min(height, winH-140)
+			return style.Of(style.Width(width), style.Height(height), style.Padding(12), style.Gap(10), style.Radius(16),
+				style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: 0, Color: albumMenuShade}),
+				style.Origin(0, 0),
+				style.Enter(style.Scale(0.94), style.Opacity(0)),
+				style.Exit(style.Scale(0.96), style.Opacity(0)),
+				ui.Animate(&ui.Transition{
+					Animation:    albumMenuMotion,
+					Pose:         true,
+					Opacity:      true,
+					Colors:       true,
+					Shadow:       true,
+					ExitDuration: 120 * time.Millisecond,
+					ExitEase:     ui.EaseOut,
+				}))
+		}))
+		panel.Material(glass.Glass{})
 		panel.Children(func() {
-			a.uploadTasksHeader(c)
-			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
-				a.uploadFileList(c)
+			a.uploadTasksHeader()
+			ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				a.uploadFileList()
 			})
-			a.uploadTasksFooter(c)
+			a.uploadTasksFooter()
 		})
-	})
+	}, ui.Placement{Side: ui.SideBottom, Align: style.Start, Offset: 6, EdgeMargin: 12})
 }
 
 // uploadTasksHeader tells what the tasks are doing: the upload's progress
 // while it runs.
-func (a *app) uploadTasksHeader(c *ui.Context) {
-	t := c.Theme()
+func (a *app) uploadTasksHeader() {
 	u := &a.main.upload
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.UploadTasksTitle()).FontSize(15).FontWeight(600)
-			ui.Spacer(c)
-			if u.busy {
-				ui.Spinner(c).Size(14, 14).Label(locales.UploadUploading())
-			}
+	ui.Column().Style(style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.UploadTasksTitle()).Style(style.FontSize(15), style.FontWeight(600))
+			ui.Spacer()
+			ui.Show(func() bool {
+				a.rev.Get()
+				return u.busy
+			}, func() {
+				ui.Spinner().Style(style.Width(14), style.Height(14)).Label(locales.UploadUploading())
+			})
 		})
-		switch {
-		case u.busy && u.adding:
-			ui.Progress(c, -1).Height(6).Background(t.Text.Alpha(0.14)).
+		ui.Show(func() bool {
+			a.rev.Get()
+			return u.busy && u.adding
+		}, func() {
+			ui.ProgressBar(-1).Style(style.Height(6), style.Background(style.Palette.Text.Alpha(0.14))).
 				Label(locales.AddingToAlbum())
-		case u.busy:
-			ui.Progress(c, uploadOverall(u.batchFiles())).Height(6).
-				Background(t.Text.Alpha(0.14)).Label(locales.UploadProgress())
-		}
+		}, func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return u.busy
+			}, func() {
+				ui.ProgressBar(func() float64 {
+					a.rev.Get()
+					return uploadOverall(u.batchFiles())
+				}).Style(style.Height(6), style.Background(style.Palette.
+					Text.Alpha(0.14))).Label(locales.UploadProgress())
+			})
+		})
 	})
 }
 
 // uploadFileList lists the files of the upload, each row telling its own
 // progress.
-func (a *app) uploadFileList(c *ui.Context) {
+func (a *app) uploadFileList() {
 	u := &a.main.upload
-	if u.scrollEnd {
-		u.list.ScrollToEnd()
-		u.scrollEnd = false
-	}
-	ui.List(c.Key("upload-tasks-list"), &u.list, len(u.files), func(i int) {
-		a.uploadFileRow(c, &u.files[i])
-	})
+	ui.List(func() []int {
+		a.rev.Get()
+		out := make([]int, len(u.files))
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+		a.uploadFileRow(i)
+	}).FollowEnd().Key("upload-tasks-list").Style(style.Grow(1))
 }
 
 // uploadFileRow shows one file: its name, how far it came, and, for one
 // that failed, why.
-func (a *app) uploadFileRow(c *ui.Context, f *uploadFile) {
-	t := c.Theme()
-	well, _, _, _, _ := glassControlFaces(t)
-	status, ink := uploadFileStatus(t, f)
-	icon, iconInk := uploadIcon, ink
-	switch f.status {
-	case uploadDone:
-		icon, iconInk = checkIcon, t.Success
-	case uploadDuplicate:
-		icon, iconInk = errorIcon, t.Warning
-	case uploadTrashed:
-		// The server holds the file already, in the trash: a bin says
-		// where it is, not an upload that still comes.
-		icon = deleteIcon
+func (a *app) uploadFileRow(i int) {
+	u := &a.main.upload
+	file := func() *uploadFile {
+		a.rev.Get()
+		if i < 0 || i >= len(u.files) {
+			return nil
+		}
+		return &u.files[i]
 	}
-	row := ui.Row(c).Height(uploadRowH).Gap(10).
-		AlignItems(ui.Center).Label(locales.NameWithStatus(f.name, status))
-	if f.err != "" {
-		row.Tooltip(f.err)
-	}
+	row := ui.Row().Style(style.Height(uploadRowH), style.Gap(10), style.Align(style.Center))
+	row.Label(func() string {
+		f := file()
+		if f == nil {
+			return ""
+		}
+		status, _ := uploadFileStatus(f)
+		return locales.NameWithStatus(f.name, status)
+	})
+	row.Tooltip(func() string {
+		f := file()
+		if f == nil {
+			return ""
+		}
+		return f.err
+	})
 	row.Children(func() {
-		ui.Box(c).Size(28, 28).Shrink(0).Radius(7).Background(well).Center().
+		ui.Box().Style(style.Width(28), style.Height(28), style.NoShrink(true), style.Radius(7), style.Background(glassWell), style.Align(style.Center), style.Justify(style.Center)).
 			Children(func() {
-				ui.Icon(c, icon).Size(14, 14).TextColor(iconInk)
-			})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, f.name).FontSize(12.5).SingleLine().Ellipsis("…").
-					Shrink(1).MinWidth(0)
-				ui.Spacer(c)
-				ui.Text(c, status).FontSize(11.5).TextColor(ink).
-					Width(46).TextAlign(ui.End).SingleLine()
-			})
-			if f.status == uploadFailed || f.status == uploadTrashed {
-				msg := f.err
-				ink := t.Danger
-				if f.status == uploadTrashed {
-					ink = t.Warning
-					if msg == "" {
-						msg = locales.UploadInTrash()
+				ui.Icon(func() *ui.SVG {
+					f := file()
+					if f == nil {
+						return uploadIcon
 					}
-				} else if msg == "" {
-					msg = locales.UploadFailed()
-				}
-				ui.Text(c, msg).FontSize(11).TextColor(ink).
-					SingleLine().Ellipsis("…")
-				return
-			}
-			barInk := t.Accent
-			if f.status == uploadWaiting {
-				barInk = t.Text.Alpha(0.35)
-			}
-			ui.Progress(c, uploadFileFraction(f)).Height(4).
-				Background(t.Text.Alpha(0.12)).TextColor(barInk).
-				Label(locales.UploadProgressOf(f.name))
+					switch f.status {
+					case uploadDone:
+						return checkIcon
+					case uploadDuplicate:
+						return errorIcon
+					case uploadTrashed:
+						// The server holds the file already, in the trash:
+						// a bin says where it is, not an upload that still
+						// comes.
+						return deleteIcon
+					}
+					return uploadIcon
+				}).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+					f := file()
+					if f == nil {
+						return style.Palette.TextMuted
+					}
+					switch f.status {
+					case uploadDone:
+						return style.Palette.Success
+					case uploadDuplicate:
+						return style.Palette.Warning
+					}
+					_, ink := uploadFileStatus(f)
+					return ink
+				}))
+			})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(func() string {
+					f := file()
+					if f == nil {
+						return ""
+					}
+					return f.name
+				}).Style(style.FontSize(12.5), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				ui.Spacer()
+				ui.Text(func() string {
+					f := file()
+					if f == nil {
+						return ""
+					}
+					status, _ := uploadFileStatus(f)
+					return status
+				}).Style(style.FontSize(11.5), style.Width(46), style.TextAlign(style.End), style.SingleLine(true), style.TextColor(func() style.Color {
+					f := file()
+					if f == nil {
+						return style.Palette.TextMuted
+					}
+					_, ink := uploadFileStatus(f)
+					return ink
+				}))
+			})
+			ui.Show(func() bool {
+				f := file()
+				return f != nil && (f.status == uploadFailed || f.status == uploadTrashed)
+			}, func() {
+				ui.Text(func() string {
+					f := file()
+					if f == nil {
+						return ""
+					}
+					msg := f.err
+					if f.status == uploadTrashed {
+						if msg == "" {
+							msg = locales.UploadInTrash()
+						}
+					} else if msg == "" {
+						msg = locales.UploadFailed()
+					}
+					return msg
+				}).Style(style.FontSize(11), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(func() style.Color {
+					f := file()
+					if f != nil && f.status == uploadTrashed {
+						return style.Palette.Warning
+					}
+					return style.Palette.Danger
+				}))
+			}, func() {
+				ui.ProgressBar(func() float64 {
+					f := file()
+					if f == nil {
+						return 0
+					}
+					return uploadFileFraction(f)
+				}).Style(style.Height(4), style.Background(style.Palette.Text.Alpha(0.12)), style.TextColor(func() style.Color {
+					f := file()
+					if f != nil && f.status == uploadWaiting {
+						return style.Palette.Text.Alpha(0.35)
+					}
+					return style.Palette.Accent
+				})).Label(func() string {
+					f := file()
+					if f == nil {
+						return ""
+					}
+					return locales.UploadProgressOf(f.name)
+				})
+			})
 		})
 	})
 }
 
 // uploadTasksFooter lets the upload go on without the task list, and
 // empties the list once it ends.
-func (a *app) uploadTasksFooter(c *ui.Context) {
-	t := c.Theme()
+func (a *app) uploadTasksFooter() {
 	u := &a.main.upload
-	ui.Row(c).Height(28).AlignItems(ui.Center).Gap(6).Children(func() {
-		if u.busy {
-			ui.Text(c, locales.UploadContinueNote()).
-				FontSize(11).TextColor(t.Text.Alpha(0.6)).SingleLine().
-				Ellipsis("…").Shrink(1).MinWidth(0)
-			ui.Spacer(c)
-			a.uploadTasksButton(c, locales.CommonHide(), func() { u.open = false })
-			return
-		}
-		ui.Spacer(c)
-		a.uploadTasksButton(c, locales.UploadClear(), a.clearUploadTasks)
-		a.uploadTasksButton(c, locales.CommonHide(), func() { u.open = false })
+	ui.Row().Style(style.Height(28), style.Align(style.Center), style.Gap(6)).Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return u.busy
+		}, func() {
+			ui.Text(locales.UploadContinueNote()).
+				Style(style.FontSize(11), style.TextColor(style.Palette.Text.Alpha(0.6)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+			ui.Spacer()
+			a.uploadTasksButton(locales.CommonHide(), func() { u.open.Set(false) })
+		}, func() {
+			ui.Spacer()
+			a.uploadTasksButton(locales.UploadClear(), a.clearUploadTasks)
+			a.uploadTasksButton(locales.CommonHide(), func() { u.open.Set(false) })
+		})
 	})
 }
 
 // uploadTasksButton is a quiet button of the task list, on its glass.
-func (a *app) uploadTasksButton(c *ui.Context, label string, fn func()) {
-	t := c.Theme()
-	_, _, _, hover, press := glassControlFaces(t)
-	b := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(8).Label(label)
-	switch {
-	case b.Pressed():
-		b.Background(press)
-	case b.Hovered():
-		b.Background(hover)
-	}
+func (a *app) uploadTasksButton(label string, fn func()) {
+	_, _, _, hover, press := glassControlFaces()
+	b := ui.ButtonBase().Style(style.Height(26), style.Padding(0, 10), style.Radius(8),
+		style.Hover(style.Background(hover)), style.Pressed(style.Background(press))).Label(label)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(12.5).FontWeight(500).
-			TextColor(t.Text.Alpha(0.9)).SingleLine()
+		ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(style.Palette.
+			Text.Alpha(0.9)), style.SingleLine(true))
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		fn()
-	}
+	})
 }
 
 // clearUploadTasks empties the upload task list, which takes the title
@@ -3487,29 +3988,36 @@ func (a *app) clearUploadTasks() {
 	if u.busy {
 		return
 	}
-	a.main.upload = albumUpload{seq: u.seq}
+	u.files = nil
+	u.total, u.done = 0, 0
+	u.batchStart = 0
+	u.adding = false
+	u.summaryErr, u.summaryWarn = false, false
+	u.album = ""
+	u.open.Set(false)
+	a.changed()
 }
 
 // uploadFileStatus words how one file of the upload went, and the color
 // its words take.
-func uploadFileStatus(t *ui.Theme, f *uploadFile) (string, ui.Color) {
+func uploadFileStatus(f *uploadFile) (string, style.Color) {
 	switch f.status {
 	case uploadSending:
 		if f.size > 0 {
 			pct := int(min(float64(f.sent)*100/float64(f.size), 100))
-			return fmt.Sprintf("%d%%", pct), t.Accent
+			return fmt.Sprintf("%d%%", pct), style.Palette.Accent
 		}
-		return locales.UploadStatusUploading(), t.Accent
+		return locales.UploadStatusUploading(), style.Palette.Accent
 	case uploadDone:
-		return locales.UploadStatusUploaded(), t.Text.Alpha(0.65)
+		return locales.UploadStatusUploaded(), style.Palette.Text.Alpha(0.65)
 	case uploadDuplicate:
-		return locales.UploadStatusAdded(), t.Text.Alpha(0.65)
+		return locales.UploadStatusAdded(), style.Palette.Text.Alpha(0.65)
 	case uploadFailed:
-		return locales.UploadStatusFailed(), t.Danger
+		return locales.UploadStatusFailed(), style.Palette.Danger
 	case uploadTrashed:
-		return locales.UploadStatusTrashed(), t.Warning
+		return locales.UploadStatusTrashed(), style.Palette.Warning
 	default:
-		return locales.UploadStatusWaiting(), t.Text.Alpha(0.65)
+		return locales.UploadStatusWaiting(), style.Palette.Text.Alpha(0.65)
 	}
 }
 
@@ -3654,6 +4162,7 @@ func (a *app) restoreAlbumBack(b *albumBackdrop) {
 	if b.viewer.showDetails && b.viewer.details == nil && b.viewer.detailsErr == nil {
 		a.loadDetails(b.viewer)
 	}
+	a.changed()
 }
 
 // selectSection shows another section, loading it the first time. Asking
@@ -3694,7 +4203,7 @@ func (a *app) selectSection(s section) {
 	a.main.section = s
 	// Choosing a section shows its own page, not one it opened before.
 	a.main.explore.open = exploreHome
-	a.main.explore.filtersOpen = false
+	a.main.explore.filtersOpen.Set(false)
 	if s == sectionExplore {
 		a.loadExploreIfNeeded()
 		a.loadPeopleIfNeeded()
@@ -3743,12 +4252,12 @@ func (a *app) runSearch() {
 		return
 	}
 	s := &a.main.search
-	text := strings.TrimSpace(s.query)
+	text := strings.TrimSpace(s.query.Peek())
 	req := searchRequest{
 		text:      text,
-		mode:      s.mode,
-		mediaType: s.mediaType,
-		favorite:  s.favorite,
+		mode:      s.mode.Peek(),
+		mediaType: s.mediaType.Peek(),
+		favorite:  s.favorite.Peek(),
 		albums:    append([]string(nil), s.albumIDs...),
 		noAlbum:   s.noAlbum,
 		persons:   append([]string(nil), s.personIDs...),
@@ -3758,13 +4267,13 @@ func (a *app) runSearch() {
 	}
 	a.endSelect()
 	a.closeViewer()
-	s.filtersOpen = false
+	s.filtersOpen.Set(false)
 	s.filtersShown = true
-	s.albumPicker = false
-	s.albumQuery = ""
+	s.albumPicker.Set(false)
+	s.albumQuery.Set("")
 	s.albumSearchPending = false
-	s.personPicker = false
-	s.personQuery = ""
+	s.personPicker.Set(false)
+	s.personQuery.Set("")
 	s.personSearchPending = false
 	r := &a.main.results
 	// The loads of the last search go on numbering, so that one finishing
@@ -3782,6 +4291,7 @@ func (a *app) runSearch() {
 	r.more = false
 	r.moreErr = nil
 	a.loadSearchPage(1)
+	a.changed()
 }
 
 // loadSearchPage loads one page of the results off the UI thread, the
@@ -3881,16 +4391,17 @@ func (a *app) closeSearch() {
 	// they closed publishes nothing.
 	r.feed = feed{attempt: r.feed.attempt + 1}
 	s := &a.main.search
-	s.open = false
+	s.open.Set(false)
 	s.focused = false
 	s.focusPending = false
-	s.filtersOpen = false
+	s.filtersOpen.Set(false)
 	s.filtersShown = false
-	s.albumPicker = false
-	s.albumQuery = ""
+	s.albumPicker.Set(false)
+	s.albumQuery.Set("")
 	s.albumSearchPending = false
 	// Changes that came while the results covered the section show now.
 	a.reloadShown()
+	a.changed()
 }
 
 // loadClipEnabled learns whether the server searches images by meaning, off
@@ -3911,9 +4422,9 @@ func (a *app) loadClipEnabled() {
 			a.main.clipEnabled = err == nil && enabled
 			if s := &a.main.search; !s.modeChosen {
 				if a.main.clipEnabled {
-					s.mode = searchSmart
+					s.mode.Set(searchSmart)
 				} else {
-					s.mode = searchFileName
+					s.mode.Set(searchFileName)
 				}
 			}
 		})
@@ -3924,7 +4435,8 @@ func (a *app) loadClipEnabled() {
 // server, growing the window from the login card's size.
 func (a *app) enterMain() {
 	a.stopVideo()
-	a.main = mainState{}
+	a.main = newMainState()
+	a.main.explore.upcoming.Set(a.preferences.ShowUpcomingMemories)
 	a.thumbs.clear()
 	if a.win != nil {
 		a.win.SetMinimumSize(720, 520)

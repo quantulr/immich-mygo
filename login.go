@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"immich-mygo/locales"
@@ -44,22 +45,85 @@ type loginState struct {
 	dir int
 
 	serverURL string
-	checking  bool
-	err       string
-	version   string
+	// serverURLText, emailText and passwordText are what the flow's
+	// fields edit; the values above follow them as the user types, and
+	// the fields follow the values the flow sets.
+	serverURLText *ui.Signal[string]
+	checking      bool
+	err           string
+	version       string
 	// attempt numbers the server checks, so that one that finishes after
 	// the address changed is dropped.
 	attempt int
 
-	email       string
-	password    string
-	signingIn   bool
-	loginErr    string
-	authAttempt int
-	user        *account
+	email        string
+	emailText    *ui.Signal[string]
+	password     string
+	passwordText *ui.Signal[string]
+	signingIn    bool
+	loginErr     string
+	authAttempt  int
+	user         *account
 	// storageErr tells what went wrong saving or reading the session in
 	// the system's storage, where the flow itself went ahead.
 	storageErr string
+}
+
+// serverField returns the field editing the server address, made from the
+// address the flow holds.
+func (l *loginState) serverField() *ui.Signal[string] {
+	if l.serverURLText == nil {
+		l.serverURLText = ui.NewSignal(l.serverURL)
+	}
+	return l.serverURLText
+}
+
+// setServerURL sets the address the flow holds, and the field editing it.
+func (l *loginState) setServerURL(v string) {
+	l.serverURL = v
+	if l.serverURLText != nil {
+		l.serverURLText.Set(v)
+	}
+}
+
+// emailField returns the field editing the email, made from the email the
+// flow holds.
+func (l *loginState) emailField() *ui.Signal[string] {
+	if l.emailText == nil {
+		l.emailText = ui.NewSignal(l.email)
+	}
+	return l.emailText
+}
+
+// passwordField returns the field editing the password, made from the
+// password the flow holds.
+func (l *loginState) passwordField() *ui.Signal[string] {
+	if l.passwordText == nil {
+		l.passwordText = ui.NewSignal(l.password)
+	}
+	return l.passwordText
+}
+
+// setPassword sets the password the flow holds, and the field editing it.
+func (l *loginState) setPassword(v string) {
+	l.password = v
+	if l.passwordText != nil {
+		l.passwordText.Set(v)
+	}
+}
+
+// syncFields takes what the fields hold into the flow's values, as the
+// user's typing last left them.
+func (l *loginState) syncFields() {
+	if l.serverURLText != nil {
+		l.serverURL = l.serverURLText.Peek()
+	}
+	if l.emailText != nil {
+		l.email = l.emailText.Peek()
+	}
+	if l.passwordText != nil {
+		l.password = l.passwordText.Peek()
+	}
 }
 
 // loginStepMotion is how one step of the login flow comes as another goes:
@@ -80,155 +144,213 @@ func stageKey(s loginStage) string {
 	}
 }
 
-func (l *loginState) view(c *ui.Context, a *app) {
-	t := c.Theme()
-	dir := float32(l.dir)
-	if dir == 0 {
-		dir = 1
-	}
-	// The step leaving goes the way the flow turned, and the one coming
-	// follows it: forward, the card pushes up; back, it comes down.
-	step := ui.ElementTransition{
-		Animation:    &loginStepMotion,
-		Enter:        &ui.Motion{Y: 8 * dir},
-		Exit:         &ui.Motion{Y: -8 * dir},
-		ExitDuration: 170 * time.Millisecond,
-	}
-	ui.Column(c).Fill().Center().Padding(24).DragWindow().Children(func() {
-		card := ui.Column(c.Key("login-card")).Width(400).Padding(28).Gap(18).Radius(10).
-			Background(t.Surface).Border(1, t.Border).Clip().
-			// The card is centered: as a step changes its height, the
-			// card's place moves with it, and the two go together.
-			ChildExit(ui.Motion{Y: -8 * dir}).
-			Transition(ui.ElementTransition{
-				Animation: &loginStepMotion,
-				Position:  true,
-				Height:    true,
-			})
+func (l *loginState) view(a *app) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).DragWindow().Children(func() {
+		card := ui.Column().Key("login-card").Style(style.Width(400), style.Padding(28), style.Gap(18), style.Radius(10), style.Background(style.Palette.
+			Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Border), style.Overflow(style.Clip), ui.Animate(&ui.Transition{Animation:
+
+		// The card is centered: as a step changes its height, the
+		// card's place moves with it, and the two go together.
+
+		loginStepMotion, Position: true, Height: true})).ChildExit(style.Dynamic(func() style.Attr {
+			a.rev.Get()
+			dir := float32(l.dir)
+			if dir == 0 {
+				dir = 1
+			}
+			// The step leaving goes the way the flow turned.
+			return style.Translate(0, -8*dir)
+		}))
+
 		card.Children(func() {
-			l.header(c)
-			stage := ui.Column(c.Key("login-" + stageKey(l.stage))).Gap(18).Transition(step)
-			stage.Children(func() {
-				switch l.stage {
-				case stageRestoring:
-					a.restoring(c)
-				case stageCredentials:
-					a.credentials(c)
-				default:
-					a.serverForm(c)
+			l.header()
+			ui.DynamicOn(func() loginStage {
+				a.rev.Get()
+				return l.stage
+			}, func(stage loginStage) {
+				// The step coming follows the way the flow turned: forward,
+				// the card pushes up; back, it comes down.
+				dir := float32(l.dir)
+				if dir == 0 {
+					dir = 1
 				}
+				ui.Column().Key("login-"+stageKey(stage)).Style(style.Gap(18),
+					style.Enter(style.Translate(0, 8*dir)),
+					style.Exit(style.Translate(0, -8*dir)),
+					ui.Animate(&ui.Transition{Animation: loginStepMotion, Pose: true, ExitDuration: 170 * time.Millisecond})).
+					Children(func() {
+						switch stage {
+						case stageRestoring:
+							a.restoring()
+						case stageCredentials:
+							a.credentials()
+						default:
+							a.serverForm()
+						}
+					})
 			})
 		})
 	})
 }
 
 // header shows the app's mark and name above every step of the flow.
-func (l *loginState) header(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(12).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Box(c).Size(44, 44).Radius(12).Background(ui.Hex("#ffffff")).Center().Children(func() {
+func (l *loginState) header() {
+	ui.Row().Style(style.Gap(12), style.Align(style.Center)).DragWindow().Children(func() {
+		ui.Box().Style(style.Width(44), style.Height(44), style.Radius(12), style.Background(style.Hex("#ffffff")), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			if logo != nil {
-				ui.Image(c, logo).Size(36, 36)
+				ui.Image(logo).Style(style.Width(36), style.Height(36))
 			} else {
-				ui.Text(c, "I").FontSize(22).Bold().TextColor(t.Accent)
+				ui.Text("I").Style(style.FontSize(22), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
 			}
 		})
-		ui.Column(c).Gap(2).Children(func() {
-			ui.Text(c, "Immich Mygo").FontSize(22).Bold()
-			ui.Text(c, locales.LoginTagline()).FontSize(12).TextColor(t.TextMuted)
+		ui.Column().Style(style.Gap(2)).Children(func() {
+			ui.Text("Immich Mygo").Style(style.FontSize(22), style.FontWeight(style.Bold))
+			ui.Text(locales.LoginTagline()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		})
 	})
 }
 
 // serverForm is the first step: the address of the server.
-func (a *app) serverForm(c *ui.Context) {
+func (a *app) serverForm() {
 	l := &a.login
-	t := c.Theme()
-	ui.Field(c, locales.LoginServerAddress(), func() {
-		ui.TextInput(c, &l.serverURL).
+
+	ui.Field(locales.LoginServerAddress(), func() {
+		ui.TextInput(l.serverField()).
 			Placeholder("https://photos.example.com").
-			AutoFocus().
-			OnChange(a.serverURLChanged).
-			OnSubmit(a.connect)
+			OnSubmit(a.connect).AutoFocus().
+			OnChange(a.serverURLChanged)
+
 	}).Description(locales.LoginServerHint()).
-		Error(l.err)
-	ui.Column(c).Gap(10).Children(func() {
-		ui.PrimaryButton(c, locales.LoginConnect()).Disabled(l.checking).OnClick(a.connect)
-		if l.checking {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Label(locales.LoginCheckingServer())
-				ui.Text(c, locales.LoginCheckingServerEllipsis()).FontSize(12).TextColor(t.TextMuted)
+		Error(func() string {
+			a.rev.Get()
+			return l.err
+		})
+	ui.Column().Style(style.Gap(10)).Children(func() {
+		ui.PrimaryButton(locales.LoginConnect()).Disabled(func() bool {
+			a.rev.Get()
+			return l.checking
+		}).OnClick(a.connect)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return l.checking
+		}, func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Spinner().Label(locales.LoginCheckingServer())
+				ui.Text(locales.LoginCheckingServerEllipsis()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			})
-		} else if l.version != "" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(8, 8).Radius(4).Background(t.Success)
-				ui.Text(c, locales.LoginConnected(l.version)).FontSize(12).TextColor(t.Success)
+		}, func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return l.version != ""
+			}, func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(style.Palette.Success))
+					ui.Text(func() string {
+						a.rev.Get()
+						return locales.LoginConnected(l.version)
+					}).Style(style.FontSize(12), style.TextColor(style.Palette.Success))
+				})
 			})
-		}
+		})
 	})
 }
 
 // restoring is the step while the app checks the token of the last run.
-func (a *app) restoring(c *ui.Context) {
+func (a *app) restoring() {
 	l := &a.login
-	t := c.Theme()
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, locales.LoginRestoring()).FontSize(18).Bold()
-		ui.Text(c, l.serverURL).FontSize(12).TextColor(t.TextMuted).SingleLine()
+
+	ui.Column().Style(style.Gap(6)).Children(func() {
+		ui.Text(locales.LoginRestoring()).Style(style.FontSize(18), style.FontWeight(style.Bold))
+		ui.Text(func() string {
+			a.rev.Get()
+			return l.serverURL
+		}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 	})
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Spinner(c).Label(locales.LoginRestoring())
-		ui.Text(c, locales.LoginVerifying()).FontSize(12).TextColor(t.TextMuted)
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Spinner().Label(locales.LoginRestoring())
+		ui.Text(locales.LoginVerifying()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	})
-	ui.Button(c, locales.CommonCancel()).OnClick(a.cancelRestore)
+	ui.Button(locales.CommonCancel()).OnClick(a.cancelRestore)
 }
 
 // credentials is the second step: the account on the checked server.
-func (a *app) credentials(c *ui.Context) {
+func (a *app) credentials() {
 	l := &a.login
-	t := c.Theme()
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, locales.LoginAccount()).FontSize(18).Bold()
-			server := l.serverURL
-			if l.version != "" {
-				server += " · Immich " + l.version
-			}
-			ui.Text(c, server).FontSize(12).TextColor(t.TextMuted).SingleLine()
+
+	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			ui.Text(locales.LoginAccount()).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			ui.Text(func() string {
+				a.rev.Get()
+				server := l.serverURL
+				if l.version != "" {
+					server += " · Immich " + l.version
+				}
+				return server
+			}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		})
-		ui.Button(c, locales.LoginChangeServer()).Disabled(l.signingIn).OnClick(a.backToServer)
+		ui.Button(locales.LoginChangeServer()).Disabled(func() bool {
+			a.rev.Get()
+			return l.signingIn
+		}).OnClick(a.backToServer)
 	})
-	ui.Column(c).Gap(14).Children(func() {
-		ui.Field(c, locales.LoginEmail(), func() {
-			ui.TextInput(c, &l.email).
+	ui.Column().Style(style.Gap(14)).Children(func() {
+		ui.Field(locales.LoginEmail(), func() {
+			ui.TextInput(l.emailField()).
 				Placeholder("you@example.com").
-				AutoFocus().
-				Disabled(l.signingIn).
+				OnSubmit(a.signIn).AutoFocus().
 				OnChange(a.credentialsChanged).
-				OnSubmit(a.signIn)
+				Disabled(func() bool {
+					a.rev.Get()
+					return l.signingIn
+				})
+
 		})
-		ui.Field(c, locales.LoginPassword(), func() {
-			ui.TextInput(c, &l.password).
-				Password().
-				Disabled(l.signingIn).
+		ui.Field(locales.LoginPassword(), func() {
+			ui.TextInput(l.passwordField()).
+				Password(true).
+				OnSubmit(a.signIn).
 				OnChange(a.credentialsChanged).
-				OnSubmit(a.signIn)
+				Disabled(func() bool {
+					a.rev.Get()
+					return l.signingIn
+				})
+
 		})
 	})
-	if l.loginErr != "" {
-		ui.Text(c, l.loginErr).FontSize(12).TextColor(t.Danger)
-	}
-	if l.storageErr != "" {
-		ui.Text(c, l.storageErr).FontSize(12).TextColor(t.Warning)
-	}
-	ui.Column(c).Gap(10).Children(func() {
-		ui.PrimaryButton(c, locales.LoginSignIn()).Disabled(l.signingIn).OnClick(a.signIn)
-		if l.signingIn {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Label(locales.LoginSigningIn())
-				ui.Text(c, locales.LoginSigningInEllipsis()).FontSize(12).TextColor(t.TextMuted)
+	ui.Show(func() bool {
+		a.rev.Get()
+		return l.loginErr != ""
+	}, func() {
+		ui.Text(func() string {
+			a.rev.Get()
+			return l.loginErr
+		}).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+	})
+	ui.Show(func() bool {
+		a.rev.Get()
+		return l.storageErr != ""
+	}, func() {
+		ui.Text(func() string {
+			a.rev.Get()
+			return l.storageErr
+		}).Style(style.FontSize(12), style.TextColor(style.Palette.Warning))
+	})
+	ui.Column().Style(style.Gap(10)).Children(func() {
+		ui.PrimaryButton(locales.LoginSignIn()).Disabled(func() bool {
+			a.rev.Get()
+			return l.signingIn
+		}).OnClick(a.signIn)
+		ui.Show(func() bool {
+			a.rev.Get()
+			return l.signingIn
+		}, func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Spinner().Label(locales.LoginSigningIn())
+				ui.Text(locales.LoginSigningInEllipsis()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			})
-		}
+		})
 	})
 }
 
@@ -324,22 +446,28 @@ func (a *app) cancelRestore() {
 	l.dir = 1
 	l.stage = stageCredentials
 	l.loginErr = ""
+	a.changed()
 }
 
 // serverURLChanged forgets what the check of the previous address found,
 // and drops its result if it is still running.
 func (a *app) serverURLChanged() {
 	l := &a.login
+	l.syncFields()
 	l.attempt++
 	l.checking = false
 	l.err = ""
 	l.version = ""
+	a.changed()
 }
 
 // credentialsChanged clears the error of the last attempt once the user
 // changes what they sign in with.
 func (a *app) credentialsChanged() {
-	a.login.loginErr = ""
+	l := &a.login
+	l.syncFields()
+	l.loginErr = ""
+	a.changed()
 }
 
 // connect checks the server the user typed: its Immich ping, and the
@@ -350,19 +478,22 @@ func (a *app) connect() {
 	if l.checking {
 		return
 	}
+	l.syncFields()
 	base, err := normalizeServerURL(l.serverURL)
 	if err != nil {
 		l.err = err.Error()
 		l.version = ""
+		a.changed()
 		return
 	}
 	// Show the address in its canonical form while checking it.
-	l.serverURL = base
+	l.setServerURL(base)
 	l.checking = true
 	l.err = ""
 	l.version = ""
 	l.attempt++
 	attempt := l.attempt
+	a.changed()
 	go func() {
 		info, err := pingImmich(base)
 		a.update(func() {
@@ -377,7 +508,7 @@ func (a *app) connect() {
 			}
 			l.version = info.version
 			l.loginErr = ""
-			l.password = ""
+			l.setPassword("")
 			l.dir = 1
 			l.stage = stageCredentials
 		})
@@ -392,19 +523,23 @@ func (a *app) signIn() {
 	if l.signingIn {
 		return
 	}
+	l.syncFields()
 	email := strings.TrimSpace(l.email)
 	if email == "" {
 		l.loginErr = locales.LoginEmailRequired()
+		a.changed()
 		return
 	}
 	if l.password == "" {
 		l.loginErr = locales.LoginPasswordRequired()
+		a.changed()
 		return
 	}
 	l.loginErr = ""
 	l.signingIn = true
 	l.authAttempt++
 	authAttempt := l.authAttempt
+	a.changed()
 	base, version, password := l.serverURL, l.version, l.password
 	go func() {
 		user, err := loginImmich(base, email, password)
@@ -436,7 +571,7 @@ func (a *app) signIn() {
 			}
 			l.signingIn = false
 			l.user = user
-			l.password = ""
+			l.setPassword("")
 			l.loginErr = ""
 			l.storageErr = storageErr
 			l.stage = stageSignedIn
@@ -451,9 +586,10 @@ func (a *app) backToServer() {
 	l.authAttempt++
 	l.signingIn = false
 	l.loginErr = ""
-	l.password = ""
+	l.setPassword("")
 	l.dir = -1
 	l.stage = stageServer
+	a.changed()
 }
 
 // signOut signs out of the server and returns to the login step. The
@@ -465,7 +601,7 @@ func (a *app) signOut() {
 	l.authAttempt++
 	l.signingIn = false
 	l.loginErr = ""
-	l.password = ""
+	l.setPassword("")
 	if l.user != nil && l.user.Token != "" {
 		base, token := l.serverURL, l.user.Token
 		go logoutImmich(base, token)
@@ -487,4 +623,5 @@ func (a *app) signOut() {
 	l.user = nil
 	l.dir = -1
 	l.stage = stageCredentials
+	a.changed()
 }

@@ -37,6 +37,7 @@ func (a *app) beginAlbumUpload(al *album) {
 	u.total, u.done = 0, 0
 	u.batchStart = len(u.files)
 	u.adding = false
+	a.changed()
 	// The tasks of earlier uploads stay: this upload's files join them
 	// when the user chooses them, rather than taking the list over.
 	parent := a.win
@@ -92,8 +93,7 @@ func (a *app) beginAlbumUpload(al *album) {
 			u.files = append(u.files, files...)
 			u.total = len(files)
 			u.done = 0
-			u.open = true
-			u.scrollEnd = true
+			u.open.Set(true)
 		})
 		var ids []string
 		failed, trashed := 0, 0
@@ -190,7 +190,7 @@ func (a *app) beginAlbumUpload(al *album) {
 			u.adding = false
 			u.summaryErr = failed > 0 || addErr != nil
 			u.summaryWarn = !u.summaryErr && trashed > 0
-			if !u.open {
+			if !u.open.Peek() {
 				a.notice = notice
 			}
 			if len(ids) > 0 && addErr == nil {
