@@ -13,6 +13,9 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
+	// DecodeBitmap decodes what image.Decode knows, and MyGo 1.0 registers
+	// only PNG, JPEG and GIF: Immich keeps thumbnails and previews as WebP.
+	_ "golang.org/x/image/webp"
 
 	"immich-mygo/immichapi"
 	"immich-mygo/locales"
