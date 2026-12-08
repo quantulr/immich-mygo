@@ -168,10 +168,16 @@ const (
 	// people grid takes.
 	searchPickerH       = 336
 	searchPeoplePickerH = 412
-	// searchPersonFace is how wide a face is in the people grid: the panel's
-	// content in three columns with two gaps, less a tile's padding. Half of
-	// it rounds the face to a circle.
+	// searchPersonFace is how wide a face is in the people grid, and its
+	// tile with it: about the panel's content in three columns, less the
+	// padding the grid's cells carry. Half of it rounds the face to a
+	// circle.
 	searchPersonFace = 72
+	// searchPersonCellW and searchPersonCellH size a cell of the picker's
+	// grid: three share the panel's content, and a cell holds the face, the
+	// name under it, and the padding the grid's cells carry.
+	searchPersonCellW = 72
+	searchPersonCellH = 109
 )
 
 // searchPickAlbum is the album row's way into the picker: a choice that
@@ -1834,16 +1840,19 @@ func (a *app) searchPersonPicker() {
 				}).Style(style.FontSize(12.5), style.TextColor(style.Palette.TextMuted))
 			})
 		}, func() {
-			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-				ui.Box().Style(style.Columns(style.Repeat(3, style.Fr(1))), style.Gap(8), style.Width(style.Fill)).Children(func() {
-					ui.For(func() []*person {
-						a.rev.Get()
-						return a.filteredPeople()
-					}, func(p *person) string { return p.ID }, func(p *person) {
-						a.searchPersonTile(p, pill, hover, press)
-					})
-				})
-			})
+			// The grid builds the tiles that show, not all the people: a
+			// face loads as its tile is made, and the tiles a scroll makes
+			// are made as they come, so a server with thousands of people
+			// opens the picker as fast as one with a few. The cells carry
+			// the spacing between the tiles, so the grid keeps none of its
+			// own and the tiles fill the panel's content.
+			ui.GridView(func() []*person {
+				a.rev.Get()
+				return a.filteredPeople()
+			}, func(p *person) string { return p.ID }, func(p *person, _ ui.ListRow) {
+				a.searchPersonTile(p, pill, hover, press)
+			}).CellSize(searchPersonCellW, searchPersonCellH).ItemLabel(personLabel).
+				Style(style.Grow(1), style.MinHeight(0), style.Padding(0), style.Gap(0))
 		})
 	})
 }
@@ -1851,8 +1860,10 @@ func (a *app) searchPersonPicker() {
 // searchPersonTile is one person of the picker's grid: their face, their
 // name beneath it when they have one, and a check over the people chosen. A
 // click chooses them alone, and closes the picker, or with multi-select adds
-// them to the choice, or takes them out. The text keeps its line without a
-// name, so the tiles of a row stay even.
+// them to the choice, or takes them out. The tile is as wide as the face
+// wherever the grid puts it, so the last row's tile, alone in its row, is
+// no wider than the others. The text keeps its line without a name, so the
+// tiles of a row stay even.
 func (a *app) searchPersonTile(p *person, pill, hover, press style.Color) {
 	s := &a.main.search
 	chosen := func() bool {
@@ -1860,7 +1871,7 @@ func (a *app) searchPersonTile(p *person, pill, hover, press style.Color) {
 		return slices.Contains(s.personIDs, p.ID)
 	}
 	ptr := newPointerState()
-	tile := ui.ButtonBase().Key("search-person-"+p.ID).Style(style.Width(style.Fill), style.Padding(4), style.Radius(6), style.Gap(5),
+	tile := ui.ButtonBase().Key("search-person-"+p.ID).Style(style.Width(searchPersonFace), style.Radius(6), style.Gap(5),
 		style.Dynamic(func() style.Attr {
 			switch {
 			case chosen():
