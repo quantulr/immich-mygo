@@ -2415,24 +2415,35 @@ func (a *app) timeline(f *feed) {
 }
 
 // searchPage shows the results of the header's search: a grid of what
-// matched, more pages coming as it scrolls to its end.
+// matched, more pages coming as it scrolls to its end. What it shows follows
+// the state of the results as they load: the page is made once, when the
+// search opens, and stays the search's while its pages land.
 func (a *app) searchPage() {
 	r := &a.main.results
 	f := &r.feed
-	switch {
-	case f.err != nil:
+	failed := func() bool { a.rev.Get(); return f.err != nil }
+	loaded := func() bool { a.rev.Get(); return f.loaded }
+	empty := func() bool {
+		a.rev.Get()
+		return len(f.days) == 0 || len(f.days[0].photos) == 0
+	}
+	ui.Show(failed, func() {
 		title, action, fn := locales.SearchFailed(), locales.CommonRetry(), a.refreshSearch
 		if errors.Is(f.err, errSessionExpired) {
 			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
 		}
 		a.emptyState(errorIcon, title, f.err.Error(), action, fn)
-	case !f.loaded:
-		a.loadingState()
-	case len(f.days) == 0 || len(f.days[0].photos) == 0:
-		a.emptyState(searchIcon, locales.CommonNoResults(), locales.SearchNoResultsDetail(), locales.AppBack(), a.closeSearch)
-	default:
-		a.searchGrid(f)
-	}
+	}, func() {
+		ui.Show(loaded, func() {
+			ui.Show(empty, func() {
+				a.emptyState(searchIcon, locales.CommonNoResults(), locales.SearchNoResultsDetail(), locales.AppBack(), a.closeSearch)
+			}, func() {
+				a.searchGrid(f)
+			})
+		}, func() {
+			a.loadingState()
+		})
+	})
 }
 
 // searchRow is a row of the results' list: a row of the grid, or the footer
