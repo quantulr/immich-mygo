@@ -67,15 +67,24 @@ var selectionShade = style.LightDark(style.RGBA(0, 0, 0, 0.22), style.RGBA(0, 0,
 var selectBarMotion = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.08}}
 
 // photoMatch is the identity a photo's thumbnail shares with its image
-// page, which tells the frames that the two are one.
-type photoMatch struct{ id string }
+// page, which tells the frames that the two are one. cols is how many
+// columns the grid held the thumbnail in: a grid that fits another number
+// makes its tiles anew, and a tile made anew is not the one the page came
+// from. Flying from it would lift the picture out of the list, over the
+// card's header, on a mere change of columns.
+type photoMatch struct {
+	id   string
+	cols int
+}
 
 // photoFlight is how a photo goes between its thumbnail and the image
 // page: from the one's box to the other's, its picture scaled on the way.
-func photoFlight(id string) *ui.Transition {
+// cols is the columns of the grid the thumbnail stands in, which the page
+// takes from the tile it was opened from.
+func photoFlight(id string, cols int) *ui.Transition {
 	return &ui.Transition{
 		Animation:    ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(0.25, 1, 0.5, 1)},
-		Match:        photoMatch{id},
+		Match:        photoMatch{id: id, cols: cols},
 		Fly:          true,
 		ScaleContent: true,
 		// Colors is on, leaving Position and Size off: a tile goes where
@@ -2404,7 +2413,7 @@ func (a *app) timeline(f *feed) {
 		to := min(from+r.cols, r.n)
 		ui.Box().Style(style.Columns(style.Repeat(r.cols, style.Fr(1))), style.Gap(photoGap), style.Margin(0, 0, photoGap, 0)).Children(func() {
 			for j := from; j < to; j++ {
-				a.photoTile(f, r.index, d, j)
+				a.photoTile(f, r.index, d, j, r.cols)
 			}
 		})
 	}).Header(func(r timelineRow) bool {
@@ -2488,7 +2497,7 @@ func (a *app) searchGrid(f *feed) {
 		to := min(from+r.cols, len(d.photos))
 		ui.Box().Style(style.Columns(style.Repeat(r.cols, style.Fr(1))), style.Gap(photoGap), style.Margin(0, 0, photoGap, 0)).Children(func() {
 			for j := from; j < to; j++ {
-				a.photoTile(f, 0, d, j)
+				a.photoTile(f, 0, d, j, r.cols)
 			}
 		})
 	})
@@ -2627,7 +2636,9 @@ func (a *app) dayHeading(f *feed, i int, d *timelineDay) {
 // photoTile is one photo of the timeline, its thumbnail once it loads, and
 // for a video how long it runs. A click opens it on the image page, or,
 // while the timeline chooses, takes it into the selection or out of it.
-func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
+// cols is how many columns the row it stands in fits: the flight between
+// the tile and the image page is tied to the grid's columns.
+func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 	s := &a.main.selection
 	tile := ui.Box().Style(style.Height(photoTileH), style.Radius(8), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover))
 	var p *photo
@@ -2689,7 +2700,7 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
 			a.rev.Get()
 			return p != nil && p.Bm != nil
 		}, func() {
-			ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(p.ID)))
+			ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(p.ID, cols)))
 			if p.Video {
 				a.videoBadge(p.Duration)
 			} else if p.Live {
@@ -2735,7 +2746,7 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j int) {
 			a.changed()
 			return
 		}
-		a.openPhoto(f, day, j)
+		a.openPhoto(f, day, j, cols)
 	})
 }
 

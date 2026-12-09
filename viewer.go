@@ -49,6 +49,10 @@ type viewer struct {
 	feed   *feed
 	id     string
 	dayKey string
+	// cols is how many columns the grid held the tile the page was opened
+	// from: the page flies from that tile and back to it, and a grid that
+	// fits another number while the page is open holds other tiles.
+	cols int
 	// bm is the larger image once it loads; err why it did not. gif plays
 	// an animated image in its place, whose preview is a still.
 	bm  *ui.Bitmap
@@ -104,8 +108,10 @@ func (v *viewer) zoomFactor() float32 {
 	return v.zoom
 }
 
-// openPhoto shows the image page on a photo of a timeline.
-func (a *app) openPhoto(f *feed, day, index int) {
+// openPhoto shows the image page on a photo of a timeline. cols is how
+// many columns the grid holds the photo's tile in, which the page's flight
+// from the tile and back is tied to.
+func (a *app) openPhoto(f *feed, day, index, cols int) {
 	if day < 0 || day >= len(f.days) {
 		return
 	}
@@ -113,7 +119,7 @@ func (a *app) openPhoto(f *feed, day, index int) {
 	if !d.loaded || index < 0 || index >= len(d.photos) {
 		return
 	}
-	a.main.viewer = &viewer{focusStage: true, showDetails: a.preferences.DetailsOpen}
+	a.main.viewer = &viewer{focusStage: true, showDetails: a.preferences.DetailsOpen, cols: cols}
 	a.showViewerPhoto(f, d.key, d.photos[index].ID)
 	a.changed()
 }
@@ -850,12 +856,12 @@ func (a *app) viewerPhoto(v *viewer, bm *ui.Bitmap, stage func() ui.Rect, live b
 					l := lay()
 					return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
 				}),
-				ui.Animate(photoFlight(v.id)))
+				ui.Animate(photoFlight(v.id, v.cols)))
 		}
 	}, func() {
 		// The first frame, before the stage's box is known.
 		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
-			ui.Image(bm).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id)))
+			ui.Image(bm).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id, v.cols)))
 		})
 	})
 	if p != nil && p.Video {
@@ -936,7 +942,7 @@ func (a *app) viewerVideo(v *viewer, panel func() float32, stageSize ui.Reader[u
 					}
 					return 1
 				}),
-				ui.Animate(photoFlight(v.id)))
+				ui.Animate(photoFlight(v.id, v.cols)))
 			ui.Video(p).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(locales.CommonVideo())
 			ui.DynamicOn(p.Err, func(err error) {
 				if err != nil {
@@ -979,13 +985,13 @@ func (a *app) viewerGIF(v *viewer, stageSize ui.Reader[ui.Size], panel func() fl
 						l := lay()
 						return style.Of(style.Left(l.x), style.Top(l.y), style.Width(l.w), style.Height(l.h))
 					}),
-					ui.Animate(photoFlight(v.id))).
+					ui.Animate(photoFlight(v.id, v.cols))).
 					Label(locales.Gif())
 				return
 			}
 			// The first frame, before the stage's box is known.
 			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
-				ui.Video(v.gif).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id))).
+				ui.Video(v.gif).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id, v.cols))).
 					Label(locales.Gif())
 			})
 		})

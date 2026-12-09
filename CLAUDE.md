@@ -63,7 +63,7 @@ go test ./...
 - `ui.DynamicOn(key, fn)` 只跟踪 `key`，`fn` 的函数体不跟踪：在 `fn` 里读到的状态只读一次，之后不再更新（搜索结果页曾因此一直停在「正在加载…」）。要随状态切换分支就用 `ui.Show`；只有 `key` 变化才需要重建时才用 `ui.DynamicOn`，并把 `fn` 依赖的状态放进 `key`。
 - 指针事件路由到命中的最内层可点击元素：`OnClick`、`OnPointer`、`OnPress` 都让元素成为可点击的，按下时取最内层的那个作为按压目标，松开时只触发它的 `OnClick`。给子元素加 `OnPointer` 会让它抢走父元素的点击（相册封面曾因此点不开）：按压反馈的 `OnPointer` 要和 `OnClick` 放在同一个元素上。
 - `Tooltip` 接受字符串或返回字符串的函数，函数是绑定，会跟随它读到的 signal。空字符串不显示提示，所以不需要提示时返回 `""`，而不是给一个之后才出现的提示。
-- 缩略图与照片查看器之间的过渡使用 `ui.Animate(&ui.Transition{Match: photoMatch{id}, Fly: true, ScaleContent: true})`；两处图片共用 `photoMatch` 身份。
+- 缩略图与照片查看器之间的过渡使用 `ui.Animate(&ui.Transition{Match: photoMatch{id, cols}, Fly: true, ScaleContent: true})`；两处图片共用 `photoMatch` 身份，其中 `cols` 是格子所在网格的列数，查看器记下打开时那一格的列数。列数变化（如切换侧边栏、缩放窗口）时格子重建，身份不同，不会被当作共享元素飞出列表、盖住卡片标题。
 - 共享 `Match` 的两个元素要有不同的身份（不同的 `c.Key` 或位置），同一位置的替换会被当作同一个元素而不触发过渡；元素接管时两端盒子应一致，避免多出一次缩放动画。
 - GIF 动图用 `ui.NewGIFDecoder` 和 `ui.NewVideoPlayer` 配合 `ui.Video` 播放：预览接口返回的是静态首帧，动图要读取 `original`；是否动图由资源时长判断（类型为图片且 `duration > 0`）。
 - 列表项的按压反馈：`Pressed()` 和 `PressedButton()` 在 MyGo 1.0 里已移除，用 `OnPointer` 读 `ev.Button == 0` 的 `PointerPress`、`PointerRelease`、`PointerCancel` 维护 `pressed` signal，再在 `style.Dynamic` 或 `ui.Show(pressed.Get, …)` 里使用。遮罩层放在子元素末尾，并加 `IgnoreInput(true)`，以免抢走点击或改变其后兄弟的身份。
