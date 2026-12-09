@@ -67,24 +67,37 @@ var selectionShade = style.LightDark(style.RGBA(0, 0, 0, 0.22), style.RGBA(0, 0,
 var selectBarMotion = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.08}}
 
 // photoMatch is the identity a photo's thumbnail shares with its image
-// page, which tells the frames that the two are one. cols is how many
-// columns the grid held the thumbnail in: a grid that fits another number
-// makes its tiles anew, and a tile made anew is not the one the page came
-// from. Flying from it would lift the picture out of the list, over the
-// card's header, on a mere change of columns.
+// page, which tells the frames that the two are one. It is the thumbnail's
+// only as the grid that holds it: cols is how many columns that grid had,
+// section which section it stood in, and page which of the card's pages
+// showed it. A grid that fits another number makes its tiles anew, and a
+// page or a section switched shows others: flying from them would lift the
+// picture out of the page, over the card's header.
 type photoMatch struct {
-	id   string
-	cols int
+	id      string
+	cols    int
+	section section
+	page    cardPage
 }
+
+// cardPage tells which page the card shows: its section, the results of
+// the search, or the page choosing photos for an album.
+type cardPage uint8
+
+const (
+	cardPageSection cardPage = iota
+	cardPageSearch
+	cardPagePick
+)
 
 // photoFlight is how a photo goes between its thumbnail and the image
 // page: from the one's box to the other's, its picture scaled on the way.
-// cols is the columns of the grid the thumbnail stands in, which the page
-// takes from the tile it was opened from.
-func photoFlight(id string, cols int) *ui.Transition {
+// cols, section and page are where the grid held the thumbnail, which the
+// page takes from the tile it was opened from.
+func photoFlight(id string, cols int, section section, page cardPage) *ui.Transition {
 	return &ui.Transition{
 		Animation:    ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(0.25, 1, 0.5, 1)},
-		Match:        photoMatch{id: id, cols: cols},
+		Match:        photoMatch{id: id, cols: cols, section: section, page: page},
 		Fly:          true,
 		ScaleContent: true,
 		// Colors is on, leaving Position and Size off: a tile goes where
@@ -2187,23 +2200,31 @@ func (a *app) cardBody() {
 	})
 }
 
+// pageKind tells which page the card shows. A photo's tile is the one the
+// image page came from only in the page that showed it: another page shows
+// other tiles, and moving between them does not fly a photo over the card's
+// header.
+func (a *app) pageKind() cardPage {
+	switch {
+	case a.main.results.open:
+		return cardPageSearch
+	case a.pickingForAlbum():
+		return cardPagePick
+	}
+	return cardPageSection
+}
+
 // sectionPage shows what the card's stage holds besides the image page: the
 // results of the search, the album picker, or the section itself.
 func (a *app) sectionPage() {
-	ui.DynamicOn(func() uint8 {
+	ui.DynamicOn(func() cardPage {
 		a.rev.Get()
-		switch {
-		case a.main.results.open:
-			return 1
-		case a.pickingForAlbum():
-			return 2
-		}
-		return 0
-	}, func(page uint8) {
+		return a.pageKind()
+	}, func(page cardPage) {
 		switch page {
-		case 1:
+		case cardPageSearch:
 			a.searchPage()
-		case 2:
+		case cardPagePick:
 			a.albumPickPage()
 		default:
 			a.sectionBody()
@@ -2637,9 +2658,13 @@ func (a *app) dayHeading(f *feed, i int, d *timelineDay) {
 // for a video how long it runs. A click opens it on the image page, or,
 // while the timeline chooses, takes it into the selection or out of it.
 // cols is how many columns the row it stands in fits: the flight between
-// the tile and the image page is tied to the grid's columns.
+// the tile and the image page is tied to the grid's columns, its section
+// and its page.
 func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 	s := &a.main.selection
+	// Where the tile stands, which the image page it opens takes for its
+	// flight: a page or a section changed behind it holds other tiles.
+	sec, page := a.main.section, a.pageKind()
 	tile := ui.Box().Style(style.Height(photoTileH), style.Radius(8), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover))
 	var p *photo
 	if d.loaded && j < len(d.photos) {
@@ -2700,7 +2725,7 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 			a.rev.Get()
 			return p != nil && p.Bm != nil
 		}, func() {
-			ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(p.ID, cols)))
+			ui.Image(p.Bm).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(p.ID, cols, sec, page)))
 			if p.Video {
 				a.videoBadge(p.Duration)
 			} else if p.Live {
@@ -2746,7 +2771,7 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 			a.changed()
 			return
 		}
-		a.openPhoto(f, day, j, cols)
+		a.openPhoto(f, day, j, cols, sec, page)
 	})
 }
 
