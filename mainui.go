@@ -165,6 +165,10 @@ type feed struct {
 	// scroll keeps where the feed's list showed, across the image page and
 	// the list being made again, which take it with them.
 	scroll *ui.ScrollState
+	// pageAt is where the glide a page key started is going, so that a
+	// page pressed again before it ends goes on from there, not from
+	// where the glide has got to.
+	pageAt float32
 }
 
 // peopleList is the people the search's people picker offers, and how
@@ -2424,7 +2428,7 @@ func (a *app) timeline(f *feed) {
 		}
 		return 12
 	}
-	ui.List(rows, func(r timelineRow) timelineRowKey { return r.key }, func(r timelineRow, lr ui.ListRow) {
+	list := ui.List(rows, func(r timelineRow) timelineRowKey { return r.key }, func(r timelineRow, lr ui.ListRow) {
 		d := r.day
 		if r.row == 0 {
 			a.dayHeading(f, r.index, d)
@@ -2445,6 +2449,31 @@ func (a *app) timeline(f *feed) {
 		// padding strip, above the heading pinned at the content box's top.
 		return style.Padding(0, 12, bottom(), 12)
 	})).TrackScroll(f.scroll)
+	// MyGo's keys page a list at once, with no glide; the section's pages
+	// go as the wheel does. A window shortcut yields to what the focus
+	// takes, and a dialog's layer above holds it.
+	size := list.Size()
+	ui.Shortcut(0, ui.KeyPageDown, func() { a.pageScroll(f, size, 1) })
+	ui.Shortcut(0, ui.KeyPageUp, func() { a.pageScroll(f, size, -1) })
+}
+
+// pageScroll glides the feed's list by a page, dir telling the way. As
+// MyGo's keys page, a page keeps a line of the last one in view, which
+// size, the list's box, measures.
+func (a *app) pageScroll(f *feed, size ui.Reader[ui.Size], dir float32) {
+	h := size.Get().Height
+	if h <= 0 {
+		return
+	}
+	y := f.scroll.Y()
+	if f.scroll.Scrolling() {
+		// Pressed again mid-glide, the next page goes on from where the
+		// glide is heading, not from where it has got to.
+		y = f.pageAt
+	}
+	y = max(0, min(y+dir*max(h-40, h/2), f.scroll.MaxY()))
+	f.pageAt = y
+	f.scroll.ScrollTo(0, y, ui.Smooth)
 }
 
 // searchPage shows the results of the header's search: a grid of what
