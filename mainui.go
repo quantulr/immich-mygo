@@ -2987,10 +2987,11 @@ func (a *app) selectionBar() {
 	// The glass lights its own rim but casts no shadow: over the photos,
 	// the shade gives it the depth it needs.
 	//
-	// It rises from the card's edge as it comes, and sinks as it goes. It
-	// comes in without a blur, as the albums' menus do: MyGo paints a
-	// blurred element into a layer of its own, where the glass would read
-	// an empty backdrop and show as an opaque pane until the blur ends.
+	// It rises from the card's edge and fades in as it comes, and sinks
+	// and fades out as it goes. It comes in without a blur, as the albums'
+	// menus do: MyGo paints a blurred element into a layer of its own,
+	// where the glass would read an empty backdrop and show as an opaque
+	// pane until the blur ends.
 	// Only where the bar is animates: its size shows at once, as the count
 	// and the buttons' words change it. Animating the size lays the content
 	// out at each width on the way, and the count, a fraction short of its
@@ -2999,8 +3000,8 @@ func (a *app) selectionBar() {
 		style.Height(selectionBarH), style.Padding(6, 8), style.Gap(2), style.Radius(selectionBarH/2), style.Align(style.Center),
 		style.TranslatePercent(-50, 0),
 		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: selectionShade}),
-		style.Enter(style.TranslatePercent(-50, 20)),
-		style.Exit(style.TranslatePercent(-50, 20)),
+		style.Enter(style.Y(20), style.Opacity(0)),
+		style.Exit(style.Y(20), style.Opacity(0)),
 		ui.Animate(&ui.Transition{Animation: selectBarMotion, Pose: true})).
 		Material(glass.Glass{})
 	bar.Children(func() {
