@@ -1087,9 +1087,12 @@ func (a *app) albumCount() int {
 	return n
 }
 
-// toggleSidebar hides the sidebar, or brings it back.
+// toggleSidebar hides the sidebar, or brings it back. The view runs once,
+// so the change has to reach the bindings that read it: the animation
+// follows a.rev, and nothing else tells it the sidebar's state changed.
 func (a *app) toggleSidebar() {
 	a.main.sidebarHidden = !a.main.sidebarHidden
+	a.changed()
 }
 
 // iconButton is a quiet square button with an icon, as in a toolbar.
