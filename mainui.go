@@ -2655,6 +2655,11 @@ func (a *app) similarPage() {
 	if s == nil {
 		return
 	}
+	// Escape returns to the page the similar photos were opened from, as
+	// the header's back button does.
+	ui.Overlay(func() {
+		ui.Box().OverlayShortcut(0, ui.KeyEscape, func() { a.closeSimilar() })
+	})
 	f := &s.feed
 	failed := func() bool { a.rev.Get(); return f.err != nil }
 	loaded := func() bool { a.rev.Get(); return f.loaded }
