@@ -40,6 +40,10 @@ const (
 // stage, and settle faint again as it leaves.
 var arrowFadeMotion = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
+// viewerSlideMotion is how a photo slides in as the page walks to another,
+// the one leaving going the other way.
+var viewerSlideMotion = ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut}
+
 // viewer is the image page: one asset of a timeline shown large, which the
 // arrows beside it and the keyboard walk through, and which the wheel,
 // pinch and drag zoom and pan.
@@ -82,9 +86,14 @@ type viewer struct {
 	focusStage bool
 	// pendingKey is the day past the page's edge a move waits to enter
 	// while it loads, and pendingDelta the way the move goes; both zero
-	// while no move waits.
+	// while no move waits. navDir is the way the page last walked, 1 to the
+	// photo after or -1 to the one before, 0 as it opened, which the slide
+	// into another photo goes; backStreak counts the walks to the photo
+	// before in a row, which a delete follows.
 	pendingKey   string
 	pendingDelta int
+	navDir       int
+	backStreak   int
 	// showDetails tells whether the details panel is out; details is what
 	// it shows once loaded, and detailsErr why it did not.
 	showDetails    bool
@@ -398,11 +407,30 @@ func (a *app) viewerNeighbor(delta int) bool {
 	return false
 }
 
-// viewerMove walks the image page delta photos along the timeline. Past the
-// photos a day shows loaded, the page enters the day after it: one loaded
-// already shows its first or last photo, and one still to come does so when
-// it loads.
+// viewerMove walks the image page delta photos along the timeline, as the
+// arrows and keys ask, noting the way it goes for the slide into the photo
+// and for the way a delete follows.
 func (a *app) viewerMove(delta int) {
+	v := a.main.viewer
+	if v == nil || v.feed == nil || delta == 0 || v.deleteBusy {
+		return
+	}
+	if a.viewerNeighbor(delta) {
+		v.navDir = delta
+		if delta < 0 {
+			v.backStreak++
+		} else {
+			v.backStreak = 0
+		}
+	}
+	a.viewerMoveBy(delta)
+}
+
+// viewerMoveBy walks the image page delta photos along the timeline. Past
+// the photos a day shows loaded, the page enters the day after it: one
+// loaded already shows its first or last photo, and one still to come does
+// so when it loads.
+func (a *app) viewerMoveBy(delta int) {
 	v := a.main.viewer
 	if v == nil || v.feed == nil || delta == 0 {
 		return
@@ -537,6 +565,9 @@ type viewerStageKey struct {
 // stage's, which is laid out before the page opens: the photo is placed by
 // it on the page's first frame, and matches its tile there.
 func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
+	// The page opens afresh: the way it last walked is not the slide the
+	// photo it shows comes in with.
+	v.navDir = 0
 	// The page stays as the viewer walks the timeline: what it shows is read
 	// where it is used, from the asset the viewer is on now.
 	isVideo := func() bool {
@@ -755,52 +786,80 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 		return style.CursorDefault
 	}))
 	stage.Children(func() {
-		ui.DynamicOn(func() viewerStageKey {
-			a.rev.Get()
-			k := viewerStageKey{bm: bm(), gif: v.gif, video: a.video.player, live: livePlaying()}
-			vid := isVideo()
-			switch {
-			case vid && a.video.err != nil:
-				k.kind, k.msg = viewerStageVideoError, a.video.err.Error()
-			case vid && a.video.player != nil:
-				k.kind = viewerStageVideo
-			case v.gif != nil:
-				k.kind = viewerStageGIF
-			case v.err != nil:
-				k.kind, k.msg = viewerStageImageError, v.err.Error()
-			case k.bm != nil:
-				k.kind = viewerStagePhoto
-			}
-			return k
-		}, func(k viewerStageKey) {
-			switch k.kind {
-			case viewerStageVideoError:
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
-					return style.Padding(0, panel.Get(), 0, 0)
-				})).Children(func() {
-					a.viewerVideoError(a.video.err)
-				})
-			case viewerStageVideo:
-				a.viewerVideo(v, func() float32 { return panel.Get() }, stageSize)
-			case viewerStageGIF:
-				a.viewerGIF(v, stageSize, func() float32 { return panel.Get() })
-			case viewerStageImageError:
-				// The load states center in the photo's room, not the panel's.
-				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
-					return style.Padding(0, panel.Get(), 0, 0)
-				})).Children(func() {
-					a.viewerError(v)
-				})
-			case viewerStagePhoto:
-				a.viewerPhoto(v, k.bm, photoRect, k.live)
-			default:
-				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
-					return style.Padding(0, panel.Get(), 0, 0)
-				}), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
-					ui.Spinner().Label(locales.LoadingImage()).Style(style.TextColor(style.RGBA(255, 255, 255, 0.6)))
-					ui.Text(locales.LoadingImageEllipsis()).Style(style.FontSize(12), style.TextColor(style.RGBA(255, 255, 255, 0.6)))
-				})
-			}
+		// As the page walks to another photo, the one coming slides in from
+		// the side the walk goes, and the one leaving goes the other way.
+		slide := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill)).
+			ChildExit(style.Dynamic(func() style.Attr {
+				a.rev.Get()
+				dir := float32(v.navDir)
+				if dir == 0 {
+					dir = 1
+				}
+				return style.TranslatePercent(-100*dir, 0)
+			}))
+		slide.Children(func() {
+			ui.DynamicOn(func() string {
+				a.rev.Get()
+				return v.id
+			}, func(id string) {
+				dir := float32(v.navDir)
+				if dir == 0 {
+					dir = 1
+				}
+				ui.Box().Key("viewer-slide-"+id).Style(style.Width(style.Fill), style.Height(style.Fill),
+					style.Enter(style.TranslatePercent(100*dir, 0)),
+					style.Exit(style.TranslatePercent(-100*dir, 0)),
+					ui.Animate(&ui.Transition{Animation: viewerSlideMotion, Pose: true, ExitDuration: viewerSlideMotion.Duration})).
+					Children(func() {
+						ui.DynamicOn(func() viewerStageKey {
+							a.rev.Get()
+							k := viewerStageKey{bm: bm(), gif: v.gif, video: a.video.player, live: livePlaying()}
+							vid := isVideo()
+							switch {
+							case vid && a.video.err != nil:
+								k.kind, k.msg = viewerStageVideoError, a.video.err.Error()
+							case vid && a.video.player != nil:
+								k.kind = viewerStageVideo
+							case v.gif != nil:
+								k.kind = viewerStageGIF
+							case v.err != nil:
+								k.kind, k.msg = viewerStageImageError, v.err.Error()
+							case k.bm != nil:
+								k.kind = viewerStagePhoto
+							}
+							return k
+						}, func(k viewerStageKey) {
+							switch k.kind {
+							case viewerStageVideoError:
+								ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+									return style.Padding(0, panel.Get(), 0, 0)
+								})).Children(func() {
+									a.viewerVideoError(a.video.err)
+								})
+							case viewerStageVideo:
+								a.viewerVideo(v, func() float32 { return panel.Get() }, stageSize)
+							case viewerStageGIF:
+								a.viewerGIF(v, stageSize, func() float32 { return panel.Get() })
+							case viewerStageImageError:
+								// The load states center in the photo's room, not the panel's.
+								ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+									return style.Padding(0, panel.Get(), 0, 0)
+								})).Children(func() {
+									a.viewerError(v)
+								})
+							case viewerStagePhoto:
+								a.viewerPhoto(v, k.bm, photoRect, k.live)
+							default:
+								ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+									return style.Padding(0, panel.Get(), 0, 0)
+								}), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+									ui.Spinner().Label(locales.LoadingImage()).Style(style.TextColor(style.RGBA(255, 255, 255, 0.6)))
+									ui.Text(locales.LoadingImageEllipsis()).Style(style.FontSize(12), style.TextColor(style.RGBA(255, 255, 255, 0.6)))
+								})
+							}
+						})
+					})
+			})
 		})
 		// The arrows keep to the stage's sides, clear of what it centers.
 		// They come fully out as the pointer comes over the stage, the
@@ -1274,7 +1333,7 @@ func (a *app) viewerArrow(delta int, icon *ui.SVG) {
 		KeepFocus()
 	b.Disabled(func() bool {
 		a.rev.Get()
-		return !a.viewerNeighbor(delta)
+		return !a.viewerNeighbor(delta) || (a.main.viewer != nil && a.main.viewer.deleteBusy)
 	})
 	b.Children(func() {
 		ui.Icon(icon).Style(style.Width(18), style.Height(18), style.TextColor(func() style.Color {
@@ -1634,15 +1693,36 @@ func (a *app) leaveSimilar() {
 }
 
 // trashViewerPhoto moves the asset the image page shows to the server's
-// trash, taking it out of the timelines loaded and leaving the image page
-// for the one behind it.
+// trash, taking it out of the timelines loaded and walking to the photo
+// beside it: the next one, or the one before when none is after it or the
+// page walked back twice in a row.
 func (a *app) trashViewerPhoto() {
 	v := a.main.viewer
-	if v == nil || v.deleteBusy || a.login.user == nil || a.login.user.Token == "" {
+	if v == nil || v.deleteBusy || v.photo() == nil || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
 	id := v.id
+	// The page walks off the asset before it goes, so that the photo
+	// beside it shows at once.
+	dir := 1
+	if v.backStreak >= 2 {
+		dir = -1
+	}
+	if !a.viewerNeighbor(dir) {
+		dir = -dir
+		if !a.viewerNeighbor(dir) {
+			dir = 0
+		}
+	}
 	v.deleteBusy = true
+	if dir != 0 {
+		v.navDir = dir
+		a.viewerMoveBy(dir)
+		if v.id == id && v.pendingKey == "" {
+			// The page stayed after all: it leaves when the asset does.
+			dir = 0
+		}
+	}
 	a.changed()
 	base, token := a.login.serverURL, a.login.user.Token
 	go func() {
@@ -1658,9 +1738,8 @@ func (a *app) trashViewerPhoto() {
 			}
 			a.dropPhotosEverywhere(map[string]struct{}{id: {}})
 			a.notice = locales.MovedPhotoToTrash()
-			if a.main.viewer == v && v.id == id {
-				// The page leaves for the one behind it, which no longer
-				// holds the asset.
+			if dir == 0 && a.main.viewer == v && v.id == id {
+				// The page had nowhere to go: it leaves now the asset has.
 				a.closeViewer()
 				return
 			}
