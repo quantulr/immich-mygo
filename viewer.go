@@ -547,10 +547,12 @@ const (
 )
 
 // viewerStageKey tells what the stage shows apart from what it showed: the
-// pictures and players change under the page as the loads come.
+// players change under the page as the loads come. The larger image is not
+// part of it: the photo follows its source, so that the preview coming in
+// its place makes no new element, and so no flight the slide would lift out
+// of the stage.
 type viewerStageKey struct {
 	kind  viewerStage
-	bm    *ui.Bitmap
 	gif   *ui.VideoPlayer
 	video *ui.VideoPlayer
 	live  bool
@@ -813,7 +815,7 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 					Children(func() {
 						ui.DynamicOn(func() viewerStageKey {
 							a.rev.Get()
-							k := viewerStageKey{bm: bm(), gif: v.gif, video: a.video.player, live: livePlaying()}
+							k := viewerStageKey{gif: v.gif, video: a.video.player, live: livePlaying()}
 							vid := isVideo()
 							switch {
 							case vid && a.video.err != nil:
@@ -824,7 +826,7 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 								k.kind = viewerStageGIF
 							case v.err != nil:
 								k.kind, k.msg = viewerStageImageError, v.err.Error()
-							case k.bm != nil:
+							case bm() != nil:
 								k.kind = viewerStagePhoto
 							}
 							return k
@@ -848,7 +850,7 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 									a.viewerError(v)
 								})
 							case viewerStagePhoto:
-								a.viewerPhoto(v, k.bm, photoRect, k.live)
+								a.viewerPhoto(v, bm, photoRect, k.live)
 							default:
 								ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Dynamic(func() style.Attr {
 									return style.Padding(0, panel.Get(), 0, 0)
@@ -911,17 +913,29 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 
 // viewerPhoto shows the photo or its thumbnail on the stage: the larger
 // image once it loads, laid out at its zoom and pan, or the still of a live
-// photo while its motion plays.
-func (a *app) viewerPhoto(v *viewer, bm *ui.Bitmap, stage func() ui.Rect, live bool) {
+// photo while its motion plays. bm tells what the image shows now, the
+// larger image once it loads or the thumbnail standing in for it. The
+// image follows it rather than being made again in its place: the new
+// element's Match with the one it replaces would fly, and the slide would
+// lift it out of the stage, over the panel and the sidebar.
+func (a *app) viewerPhoto(v *viewer, bm func() *ui.Bitmap, stage func() ui.Rect, live bool) {
 	p := v.photo()
-	lay := func() viewerLayout { return v.layout(stage(), bm) }
+	lay := func() viewerLayout { return v.layout(stage(), bm()) }
+	source := func() ui.ImageSource {
+		a.rev.Get()
+		if b := bm(); b != nil {
+			return b
+		}
+		return nil
+	}
 	ui.Show(func() bool {
+		a.rev.Get()
 		return lay().w > 0
 	}, func() {
 		if live {
 			a.viewerLiveVideo(v, lay)
 		} else {
-			ui.Image(bm).Fit(ui.Cover).Style(style.Position(style.Absolute),
+			ui.Image(source).Fit(ui.Cover).Style(style.Position(style.Absolute),
 				style.Dynamic(func() style.Attr {
 					a.rev.Get()
 					l := lay()
@@ -932,7 +946,7 @@ func (a *app) viewerPhoto(v *viewer, bm *ui.Bitmap, stage func() ui.Rect, live b
 	}, func() {
 		// The first frame, before the stage's box is known.
 		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(viewerPad)).Children(func() {
-			ui.Image(bm).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id, v.cols, v.section, v.page)))
+			ui.Image(source).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), ui.Animate(photoFlight(v.id, v.cols, v.section, v.page)))
 		})
 	})
 	if p != nil && p.Video {
