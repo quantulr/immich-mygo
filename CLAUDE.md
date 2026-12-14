@@ -31,7 +31,7 @@
 
 ## 开发与验证
 
-项目使用 `go.mod` 指定的 Go 版本和 MyGo 版本。修改 MyGo UI、生命周期或焦点行为前，先阅读 `.agents/skills/mygo-maintenance/SKILL.md`，并核对当前锁定版本的 API（源码位置：`go list -m -f '{{.Dir}}' github.com/egoist/mygo`）。
+项目使用 `go.mod` 指定的 Go 版本和 MyGo 版本。修改 MyGo UI、生命周期或焦点行为前，先按 `.agents/skills/mygo-skills/SKILL.md` 的指引，用 `go tool mygo skills get maintenance` 阅读当前锁定版本的维护指南（需要原生模块时再读 `native-modules`），并核对当前锁定版本的 API（源码位置：`go list -m -f '{{.Dir}}' github.com/egoist/mygo`）。
 
 常用命令：
 
