@@ -418,6 +418,18 @@ func (msgs Messages) AppBackResults() string {
 	return Catalog.Format(msgs.locale, "appBackResults", nil)
 }
 
+// AppBackSimilar says "返回相似图片"
+// in the language the app shows.
+func AppBackSimilar() string {
+	return i18n.Say(func(l string) string { return In(l).AppBackSimilar() })
+}
+
+// AppBackSimilar says "返回相似图片"
+// in the language of msgs.
+func (msgs Messages) AppBackSimilar() string {
+	return Catalog.Format(msgs.locale, "appBackSimilar", nil)
+}
+
 // AppBackTimeline says "返回时间线"
 // in the language the app shows.
 func AppBackTimeline() string {
@@ -632,6 +644,18 @@ func AppUserYou() string {
 // in the language of msgs.
 func (msgs Messages) AppUserYou() string {
 	return Catalog.Format(msgs.locale, "appUserYou", nil)
+}
+
+// AppViewSimilar says "查看相似图片"
+// in the language the app shows.
+func AppViewSimilar() string {
+	return i18n.Say(func(l string) string { return In(l).AppViewSimilar() })
+}
+
+// AppViewSimilar says "查看相似图片"
+// in the language of msgs.
+func (msgs Messages) AppViewSimilar() string {
+	return Catalog.Format(msgs.locale, "appViewSimilar", nil)
 }
 
 // BirthdayMemoryTitle says "{name}的生日"
@@ -2060,6 +2084,30 @@ func ErrSessionExpired() string {
 // in the language of msgs.
 func (msgs Messages) ErrSessionExpired() string {
 	return Catalog.Format(msgs.locale, "errSessionExpired", nil)
+}
+
+// ErrSimilarOff says "无法查找相似图片：服务器可能未开启智能搜索，或这张图片尚未建立索引"
+// in the language the app shows.
+func ErrSimilarOff() string {
+	return i18n.Say(func(l string) string { return In(l).ErrSimilarOff() })
+}
+
+// ErrSimilarOff says "无法查找相似图片：服务器可能未开启智能搜索，或这张图片尚未建立索引"
+// in the language of msgs.
+func (msgs Messages) ErrSimilarOff() string {
+	return Catalog.Format(msgs.locale, "errSimilarOff", nil)
+}
+
+// ErrSimilarResults says "没有找到相似图片"
+// in the language the app shows.
+func ErrSimilarResults() string {
+	return i18n.Say(func(l string) string { return In(l).ErrSimilarResults() })
+}
+
+// ErrSimilarResults says "没有找到相似图片"
+// in the language of msgs.
+func (msgs Messages) ErrSimilarResults() string {
+	return Catalog.Format(msgs.locale, "errSimilarResults", nil)
 }
 
 // ErrSmartSearchOff says "服务器未开启智能搜索，请改用文件名或 OCR 搜索"
@@ -3524,6 +3572,42 @@ func SettingsTitle() string {
 // in the language of msgs.
 func (msgs Messages) SettingsTitle() string {
 	return Catalog.Format(msgs.locale, "settingsTitle", nil)
+}
+
+// SimilarFailed says "无法查找相似图片"
+// in the language the app shows.
+func SimilarFailed() string {
+	return i18n.Say(func(l string) string { return In(l).SimilarFailed() })
+}
+
+// SimilarFailed says "无法查找相似图片"
+// in the language of msgs.
+func (msgs Messages) SimilarFailed() string {
+	return Catalog.Format(msgs.locale, "similarFailed", nil)
+}
+
+// SimilarNoResultsDetail says "没有找到与这张图片相似的照片。"
+// in the language the app shows.
+func SimilarNoResultsDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SimilarNoResultsDetail() })
+}
+
+// SimilarNoResultsDetail says "没有找到与这张图片相似的照片。"
+// in the language of msgs.
+func (msgs Messages) SimilarNoResultsDetail() string {
+	return Catalog.Format(msgs.locale, "similarNoResultsDetail", nil)
+}
+
+// SimilarTitle says "相似图片"
+// in the language the app shows.
+func SimilarTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SimilarTitle() })
+}
+
+// SimilarTitle says "相似图片"
+// in the language of msgs.
+func (msgs Messages) SimilarTitle() string {
+	return Catalog.Format(msgs.locale, "similarTitle", nil)
 }
 
 // ThumbhashFailed says "加载缩略图失败"

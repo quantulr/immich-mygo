@@ -446,6 +446,43 @@ func fetchSearchPage(base, token string, req searchRequest, page int) (photos []
 	return searchPageAssets(resp.JSON200)
 }
 
+// fetchSimilarPage returns a page of the assets Immich finds similar to the
+// asset id, page 1 first, with how many it found in all and the page after
+// it, 0 at the end. Immich searches its images by meaning for it, as the
+// smart search reads the words.
+func fetchSimilarPage(base, token, id string, page int) (photos []*photo, total, next int, err error) {
+	assetID, err := uuid.Parse(id)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
+	defer cancel()
+
+	client, err := immichClientTimeout(base, token, searchTimeout)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	size := searchPageSize
+	resp, err := client.SearchSmartWithResponse(ctx, immichapi.SmartSearchDto{
+		QueryAssetId: &assetID,
+		Page:         &page,
+		Size:         &size,
+	})
+	if err != nil {
+		return nil, 0, 0, requestError(err)
+	}
+	if resp.StatusCode() == http.StatusBadRequest {
+		return nil, 0, 0, errors.New(locales.ErrSimilarOff())
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(), locales.ErrSimilarResults()); err != nil {
+		return nil, 0, 0, err
+	}
+	if resp.JSON200 == nil {
+		return nil, 0, 0, errors.New(locales.ErrSimilarResults())
+	}
+	return searchPageAssets(resp.JSON200)
+}
+
 // searchParams is what a search asks beside its words: an asset type and a
 // favorite mark, both left out when the condition is all, and the timeline's
 // visibility.

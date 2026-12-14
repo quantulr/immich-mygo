@@ -586,8 +586,9 @@ func (a *app) applyServerChanges(change serverChanges) {
 		a.main.albums.stale = true
 	}
 	// A page of its own covers the section: the image page, the search
-	// results, or a choice of many photos, which the loads would disturb.
-	if a.main.viewer != nil || a.main.results.open || a.main.selection.on {
+	// results, the photos similar to one of them, or a choice of many, which
+	// the loads would disturb.
+	if a.main.viewer != nil || a.main.results.open || a.main.similar != nil || a.main.selection.on {
 		return
 	}
 	if change.gone != "" {

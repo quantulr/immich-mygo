@@ -81,13 +81,15 @@ type photoMatch struct {
 }
 
 // cardPage tells which page the card shows: its section, the results of
-// the search, or the page choosing photos for an album.
+// the search, the page choosing photos for an album, or the photos similar
+// to the one the image page shows.
 type cardPage uint8
 
 const (
 	cardPageSection cardPage = iota
 	cardPageSearch
 	cardPagePick
+	cardPageSimilar
 )
 
 // photoFlight is how a photo goes between its thumbnail and the image
@@ -301,16 +303,31 @@ type searchResults struct {
 	moreErr  error
 }
 
+// similarResults is the page of photos like one of the account's, which the
+// image page's title bar opened: the photos as one loaded day the image page
+// walks, the asset they are like, and how their pages loaded.
+type similarResults struct {
+	sourceID string
+	feed     feed
+	total    int
+	nextPage int
+	more     bool
+	moreErr  error
+}
+
 // albumBackdrop is where an album the image page's details opened returns
-// to: the image page it left, the section behind it, and the album that
-// page browsed, with the days and the search results it showed.
+// to: the image page it left, the section behind it, the album that page
+// browsed, with the days and the search results it showed, and the similar
+// photos it may have opened.
 type albumBackdrop struct {
-	viewer    *viewer
-	section   section
-	album     *album
-	albumFeed feed
-	results   searchResults
-	search    searchState
+	viewer      *viewer
+	section     section
+	album       *album
+	albumFeed   feed
+	results     searchResults
+	search      searchState
+	similar     *similarResults
+	similarBack *viewer
 }
 
 // albumRenameState is the dialog that gives an album of the grid another
@@ -462,6 +479,10 @@ type mainState struct {
 	selection selectState
 	// viewer is the image page shown in place of the timeline, or nil.
 	viewer *viewer
+	// similar is the page of photos like the one the image page shows, or
+	// nil; similarBack is the image page it returns to.
+	similar     *similarResults
+	similarBack *viewer
 	// sidebarHidden hides the sidebar, which the card's header then offers
 	// to bring back. sidebarAnim is how far it shows, 0 to 1, which the
 	// header reads.
@@ -534,6 +555,9 @@ const (
 var (
 	photosIcon    = svgIcon(`<rect x="2" y="3" width="12" height="10" rx="2"/><circle cx="5.6" cy="6.4" r="1.1"/><path d="M3 11.6l3.2-3 2.4 2.2 1.7-1.5 2.7 2.3"/>`)
 	favoritesIcon = svgIcon(`<path d="M8 13.1S2.6 9.8 2.6 6.2A3 3 0 0 1 8 4.3a3 3 0 0 1 5.4 1.9c0 3.6-5.4 6.9-5.4 6.9z"/>`)
+	// similarIcon draws two photos overlapping, for the similar photos the
+	// title bar offers.
+	similarIcon = svgIcon(`<rect x="1.8" y="2.6" width="9" height="8" rx="1.6"/><rect x="5.2" y="5.4" width="9" height="8" rx="1.6"/>`)
 	// favoritesOnIcon is the heart filled, for the asset that is one.
 	favoritesOnIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M8 13.1S2.6 9.8 2.6 6.2A3 3 0 0 1 8 4.3a3 3 0 0 1 5.4 1.9c0 3.6-5.4 6.9-5.4 6.9z"/></svg>`))
 	albumsIcon      = svgIcon(`<rect x="2.5" y="3.5" width="11" height="9" rx="2"/><path d="M2.5 10l3-2.4 2.4 1.9 2-1.4 3.6 2.4"/>`)
@@ -904,6 +928,7 @@ func (a *app) cardHeader() {
 			}, func(v *viewer) {
 				if v != nil {
 					a.favoriteButton(v)
+					a.similarButton(v)
 					a.detailsButton(v)
 				}
 			})
@@ -927,10 +952,15 @@ func (a *app) headerBackLabel() string {
 	case a.pickingForAlbum():
 		return locales.AppCancelAdd()
 	case a.main.viewer != nil:
+		if a.main.similar != nil && a.main.viewer.feed == &a.main.similar.feed {
+			return locales.AppBackSimilar()
+		}
 		if a.main.viewer.feed == &a.main.results.feed {
 			return locales.AppBackResults()
 		}
 		return locales.AppBackTimeline()
+	case a.main.similar != nil:
+		return locales.AppBackPhoto()
 	case a.main.results.open:
 		return locales.AppBack()
 	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
@@ -952,6 +982,8 @@ func (a *app) headerBackAction() {
 		a.cancelAlbumPick()
 	case a.main.viewer != nil:
 		a.closeViewer()
+	case a.main.similar != nil:
+		a.closeSimilar()
 	case a.main.results.open:
 		a.closeSearch()
 	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
@@ -971,6 +1003,11 @@ func (a *app) headerText() (title, week, count string) {
 	case a.main.viewer != nil:
 		title, week = a.viewerCaption()
 		count = a.viewerCounter()
+	case a.main.similar != nil:
+		title = locales.SimilarTitle()
+		if n := a.main.similar.total; n > 0 {
+			count = locales.CountItems(n)
+		}
 	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
 		title = a.main.albumOpen.Name
 		if n := a.albumCount(); n > 0 {
@@ -1004,7 +1041,7 @@ func (a *app) refreshing() bool {
 	switch {
 	case a.pickingForAlbum():
 		return a.main.photos.loading
-	case a.main.viewer != nil || a.main.results.open:
+	case a.main.viewer != nil || a.main.results.open || a.main.similar != nil:
 		return false
 	case a.main.section == sectionExplore:
 		return a.main.explore.loading || (a.main.people.loading && !a.main.people.loaded)
@@ -2210,6 +2247,8 @@ func (a *app) cardBody() {
 // header.
 func (a *app) pageKind() cardPage {
 	switch {
+	case a.main.similar != nil:
+		return cardPageSimilar
 	case a.main.results.open:
 		return cardPageSearch
 	case a.pickingForAlbum():
@@ -2219,7 +2258,8 @@ func (a *app) pageKind() cardPage {
 }
 
 // sectionPage shows what the card's stage holds besides the image page: the
-// results of the search, the album picker, or the section itself.
+// results of the search, the album picker, the photos similar to the one the
+// image page shows, or the section itself.
 func (a *app) sectionPage() {
 	ui.DynamicOn(func() cardPage {
 		a.rev.Get()
@@ -2230,6 +2270,8 @@ func (a *app) sectionPage() {
 			a.searchPage()
 		case cardPagePick:
 			a.albumPickPage()
+		case cardPageSimilar:
+			a.similarPage()
 		default:
 			a.sectionBody()
 		}
@@ -2596,6 +2638,217 @@ func (a *app) loadSearchMoreIfNeeded() {
 		return
 	}
 	a.loadSearchPage(r.nextPage)
+}
+
+// similarRow is a row of the similar photos' list: a row of the grid, or the
+// footer of the pages still to come.
+type similarRow struct {
+	row  int
+	cols int
+}
+
+// similarPage shows the photos Immich finds like the one the image page
+// shows: a grid of them, more pages coming as it scrolls to its end.
+func (a *app) similarPage() {
+	s := a.main.similar
+	if s == nil {
+		return
+	}
+	f := &s.feed
+	failed := func() bool { a.rev.Get(); return f.err != nil }
+	loaded := func() bool { a.rev.Get(); return f.loaded }
+	empty := func() bool {
+		a.rev.Get()
+		return len(f.days) == 0 || len(f.days[0].photos) == 0
+	}
+	ui.Show(failed, func() {
+		title, action, fn := locales.SimilarFailed(), locales.CommonRetry(), a.refreshSimilar
+		if errors.Is(f.err, errSessionExpired) {
+			title, action, fn = locales.SessionExpired(), locales.AppSignInAgain(), a.signOut
+		}
+		a.emptyState(errorIcon, title, f.err.Error(), action, fn)
+	}, func() {
+		ui.Show(loaded, func() {
+			ui.Show(empty, func() {
+				a.emptyState(similarIcon, locales.CommonNoResults(), locales.SimilarNoResultsDetail(), locales.AppBackPhoto(), a.closeSimilar)
+			}, func() {
+				a.similarGrid(f)
+			})
+		}, func() {
+			a.loadingState()
+		})
+	})
+}
+
+// similarGrid shows the photos in the rows the card fits, with a footer for
+// the pages still to come.
+func (a *app) similarGrid(f *feed) {
+	// As the timeline's: the list goes as the image page opens over it, and
+	// the state brings it back where it showed.
+	if f.scroll == nil {
+		f.scroll = ui.NewScrollState()
+	}
+	rows := func() []similarRow {
+		a.rev.Get()
+		cols := a.timelineCols()
+		n := len(f.days[0].photos)
+		out := make([]similarRow, (n+cols-1)/cols)
+		for i := range out {
+			out[i] = similarRow{row: i, cols: cols}
+		}
+		s := a.main.similar
+		if s == nil {
+			return nil
+		}
+		if s.nextPage > 0 || s.more || s.moreErr != nil {
+			out = append(out, similarRow{row: -1, cols: cols})
+		}
+		return out
+	}
+	list := ui.List(rows, func(r similarRow) similarRow { return r }, func(r similarRow, _ ui.ListRow) {
+		if r.row < 0 {
+			a.similarFooter()
+			return
+		}
+		d := f.days[0]
+		from := r.row * r.cols
+		to := min(from+r.cols, len(d.photos))
+		ui.Box().Style(style.Columns(style.Repeat(r.cols, style.Fr(1))), style.Gap(photoGap), style.Margin(0, 0, photoGap, 0)).Children(func() {
+			for j := from; j < to; j++ {
+				a.photoTile(f, 0, d, j, r.cols)
+			}
+		})
+	})
+	list.EndReached(func(int) { a.loadSimilarMoreIfNeeded() })
+	list.Style(style.Grow(1), style.Padding(12))
+	list.TrackScroll(f.scroll)
+}
+
+// similarFooter is the last row of the similar photos: a page on its way, or
+// one that failed and asks for another try.
+func (a *app) similarFooter() {
+	s := a.main.similar
+
+	row := ui.Row().Style(style.Height(40), style.Align(style.Center), style.Justify(style.Center), style.Gap(8))
+	row.Children(func() {
+		ui.Show(func() bool {
+			a.rev.Get()
+			return s.moreErr != nil
+		}, func() {
+			ui.Text(locales.LoadMoreFailed()).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
+		}, func() {
+			ui.Show(func() bool {
+				a.rev.Get()
+				return s.more
+			}, func() {
+				ui.Spinner().Style(style.Width(14), style.Height(14)).Label(locales.CommonLoadingMore())
+				ui.Text(locales.CommonLoadingMoreEllipsis()).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+			})
+		})
+	})
+	row.OnClick(func() {
+		if s.moreErr == nil {
+			return
+		}
+		s.moreErr = nil
+		a.loadSimilarPage(s.nextPage)
+		a.changed()
+	})
+}
+
+// loadSimilarMoreIfNeeded loads the page after the similar photos as the
+// list shows their end, until it has more than the card or the server has no
+// more.
+func (a *app) loadSimilarMoreIfNeeded() {
+	s := a.main.similar
+	if s == nil || !s.feed.loaded || s.nextPage == 0 || s.more || s.moreErr != nil {
+		return
+	}
+	a.loadSimilarPage(s.nextPage)
+}
+
+// loadSimilarPage loads one page of the photos like the asset off the UI
+// thread, the first or the one after those shown, publishing it through
+// app.update.
+func (a *app) loadSimilarPage(page int) {
+	s := a.main.similar
+	if s == nil || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	f := &s.feed
+	if page <= 1 {
+		if f.loading {
+			return
+		}
+		f.loading = true
+		f.loaded = false
+		f.err = nil
+		f.attempt++
+	} else {
+		if s.more || s.nextPage == 0 {
+			return
+		}
+		s.more = true
+		s.moreErr = nil
+	}
+	attempt := f.attempt
+	base, token, id := a.login.serverURL, a.login.user.Token, s.sourceID
+	go func() {
+		photos, total, next, err := fetchSimilarPage(base, token, id, page)
+		a.update(func() {
+			if a.main.similar != s || attempt != f.attempt {
+				return
+			}
+			if page <= 1 {
+				f.loading = false
+				if err != nil {
+					f.err = err
+					return
+				}
+				f.loaded = true
+				f.days = []*timelineDay{{
+					key: "similar", loaded: true, photos: photos, count: len(photos),
+				}}
+				s.total = total
+				s.nextPage = next
+				return
+			}
+			s.more = false
+			if err != nil {
+				s.moreErr = err
+				if errors.Is(err, errSessionExpired) {
+					f.err = err
+				}
+				return
+			}
+			if len(f.days) == 0 {
+				return
+			}
+			d := f.days[0]
+			if appendSearchPhotos(d, photos) == 0 {
+				s.nextPage = 0
+				return
+			}
+			d.count = len(d.photos)
+			s.total = total
+			s.nextPage = next
+		})
+	}()
+}
+
+// refreshSimilar loads the similar photos again, from the first page.
+func (a *app) refreshSimilar() {
+	s := a.main.similar
+	if s == nil || s.feed.loading {
+		return
+	}
+	attempt := s.feed.attempt
+	s.feed = feed{attempt: attempt}
+	s.total = 0
+	s.nextPage = 0
+	s.more = false
+	s.moreErr = nil
+	a.loadSimilarPage(1)
 }
 
 // timelineRowKey tells the rows of the timeline apart: the day they show,
@@ -4316,6 +4569,8 @@ func (a *app) restoreAlbumBack(b *albumBackdrop) {
 		a.main.results = b.results
 		a.main.search = b.search
 	}
+	a.main.similar = b.similar
+	a.main.similarBack = b.similarBack
 	a.main.viewer = b.viewer
 	// The page takes the keyboard again, as it did when it opened.
 	b.viewer.focusStage = true
@@ -4338,6 +4593,7 @@ func (a *app) restoreAlbumBack(b *albumBackdrop) {
 // the grid.
 func (a *app) selectSection(s section) {
 	a.endSelect()
+	a.leaveSimilar()
 	if a.main.section == s {
 		if a.main.viewer != nil {
 			a.closeViewer()
@@ -4434,6 +4690,7 @@ func (a *app) runSearch() {
 		return
 	}
 	a.endSelect()
+	a.leaveSimilar()
 	a.closeViewer()
 	s.filtersOpen.Set(false)
 	s.filtersShown = true

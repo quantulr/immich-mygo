@@ -1513,6 +1513,95 @@ func (a *app) viewerDetails(v *viewer, dark bool) {
 	})
 }
 
+// similarButton offers the photos Immich finds like the asset shown, from
+// the image page's title bar.
+func (a *app) similarButton(v *viewer) {
+	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed))).
+		Label(locales.AppViewSimilar()).Tooltip(locales.AppViewSimilar()).
+		KeepFocus()
+	b.Children(func() {
+		ui.Icon(similarIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+	})
+	b.OnClick(func() {
+		a.openSimilar()
+	})
+}
+
+// openSimilar opens the page of photos Immich finds like the asset shown,
+// leaving the image page for it. Closing the page returns to the image page,
+// which waits behind it with what it showed. Asked from a photo of the
+// similar page, the new page takes that one's place, and returns to the
+// image page the last page came from.
+func (a *app) openSimilar() {
+	v := a.main.viewer
+	if v == nil || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	back := v
+	if a.main.similar != nil {
+		// A photo of the similar page opens the page of its own in place of
+		// this one, which returns to the image page the last one came from.
+		if v.feed == &a.main.similar.feed {
+			back = a.main.similarBack
+		}
+		// The thumbnails on their way publish nothing now.
+		a.main.similar.feed.attempt++
+	}
+	a.stopVideo()
+	a.stopGIF()
+	a.main.viewer = nil
+	a.main.similarBack = back
+	a.main.similar = &similarResults{sourceID: v.id}
+	a.loadSimilarPage(1)
+	a.changed()
+}
+
+// closeSimilar leaves the similar photos for the image page that opened
+// them.
+func (a *app) closeSimilar() {
+	s := a.main.similar
+	if s == nil {
+		return
+	}
+	// The thumbnails on their way publish nothing now.
+	s.feed.attempt++
+	a.main.similar = nil
+	v := a.main.similarBack
+	a.main.similarBack = nil
+	if v == nil {
+		a.changed()
+		return
+	}
+	a.main.viewer = v
+	// The page takes the keyboard again, as it did when it opened.
+	v.focusStage = true
+	// A preview on its way when the page left was dropped, and loads again
+	// here; the page otherwise shows what it did.
+	if v.bm == nil {
+		a.showViewerPhoto(v.feed, v.dayKey, v.id)
+	} else if p := v.photo(); p != nil && p.Video {
+		a.playVideo(v.id)
+	}
+	// The details asked for when the page left were dropped as well.
+	if v.showDetails && v.details == nil && v.detailsErr == nil {
+		a.loadDetails(v)
+	}
+	a.changed()
+}
+
+// leaveSimilar drops the similar photos and the image page they would return
+// to, as another page takes the card.
+func (a *app) leaveSimilar() {
+	if s := a.main.similar; s != nil {
+		// The thumbnails on their way publish nothing now.
+		s.feed.attempt++
+		a.main.similar = nil
+	}
+	a.main.similarBack = nil
+}
+
 // detailCopyButton copies a value of the details panel, as the file's name,
 // to the clipboard.
 func (a *app) detailCopyButton(f detailFaces, value string) {
@@ -1567,10 +1656,12 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 		return
 	}
 	b := &albumBackdrop{
-		viewer:    v,
-		section:   a.main.section,
-		album:     a.main.albumOpen,
-		albumFeed: a.main.albumFeed,
+		viewer:      v,
+		section:     a.main.section,
+		album:       a.main.albumOpen,
+		albumFeed:   a.main.albumFeed,
+		similar:     a.main.similar,
+		similarBack: a.main.similarBack,
 	}
 	if a.main.results.open {
 		b.results = a.main.results
@@ -1578,6 +1669,7 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 		// The field may change the list of albums under the copy.
 		b.search.albumIDs = append([]string(nil), a.main.search.albumIDs...)
 	}
+	a.leaveSimilar()
 	a.closeViewer()
 	if a.main.results.open {
 		a.closeSearch()
@@ -1778,6 +1870,9 @@ func (a *app) viewerLiveMark() {
 // a photo of the search results names the search instead.
 func (a *app) viewerCaption() (title, week string) {
 	if v := a.main.viewer; v != nil {
+		if a.main.similar != nil && v.feed == &a.main.similar.feed {
+			return locales.SimilarTitle(), ""
+		}
 		if v.feed == &a.main.results.feed {
 			return locales.CommonSearch(), ""
 		}
