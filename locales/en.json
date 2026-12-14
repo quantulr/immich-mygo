@@ -236,6 +236,7 @@
   "moveToTrashDetail": "These photos go to Immich's trash and can be restored there later.",
   "moveToTrashFailed": "Couldn't move to trash: {err}",
   "moveToTrashTitle": "{count, plural, one {Move # item to the trash?} other {Move # items to the trash?}}",
+  "movedPhotoToTrash": "Moved this photo to the trash",
   "movedToTrashCount": "{count, plural, one {Moved # item to the trash} other {Moved # items to the trash}}",
   "movingToTrash": "Moving to trash",
   "mute": "Mute",

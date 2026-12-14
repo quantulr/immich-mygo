@@ -930,6 +930,7 @@ func (a *app) cardHeader() {
 					a.favoriteButton(v)
 					a.similarButton(v)
 					a.detailsButton(v)
+					a.deleteButton(v)
 				}
 			})
 		})
@@ -3191,18 +3192,21 @@ func chosenAssets(s *selectState) ([]string, map[string]struct{}) {
 }
 
 // dropPhotos takes the assets out of the loaded days of a feed, and the
-// days they leave empty.
-func dropPhotos(f *feed, ids map[string]struct{}) {
+// days they leave empty, telling how many it took out.
+func dropPhotos(f *feed, ids map[string]struct{}) int {
 	if f == nil {
-		return
+		return 0
 	}
+	dropped := 0
 	days := f.days[:0]
 	for _, d := range f.days {
 		if d.loaded {
+			before := len(d.photos)
 			d.photos = slices.DeleteFunc(d.photos, func(p *photo) bool {
 				_, ok := ids[p.ID]
 				return ok
 			})
+			dropped += before - len(d.photos)
 			d.count = len(d.photos)
 			if len(d.photos) == 0 {
 				continue
@@ -3211,6 +3215,7 @@ func dropPhotos(f *feed, ids map[string]struct{}) {
 		days = append(days, d)
 	}
 	f.days = days
+	return dropped
 }
 
 // dropPhotosEverywhere takes the assets out of every timeline loaded, so
@@ -3220,6 +3225,11 @@ func (a *app) dropPhotosEverywhere(ids map[string]struct{}) {
 	dropPhotos(&a.main.favorites, ids)
 	dropPhotos(&a.main.albumFeed, ids)
 	dropPhotos(&a.main.results.feed, ids)
+	if s := a.main.similar; s != nil {
+		if n := dropPhotos(&s.feed, ids); n > 0 && s.total > 0 {
+			s.total -= min(n, s.total)
+		}
+	}
 }
 
 // markFavorites sets the favorite mark on the assets of a selection in

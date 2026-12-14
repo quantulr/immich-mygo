@@ -236,6 +236,7 @@
   "moveToTrashDetail": "这些照片会进入 Immich 的回收站，可以稍后在那里恢复。",
   "moveToTrashFailed": "移到回收站失败：{err}",
   "moveToTrashTitle": "{count, plural, other {将 # 项移到回收站？}}",
+  "movedPhotoToTrash": "已将这张照片移到回收站",
   "movedToTrashCount": "{count, plural, other {已将 # 项移到回收站}}",
   "movingToTrash": "正在移到回收站",
   "mute": "静音",

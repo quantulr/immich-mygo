@@ -92,9 +92,11 @@ type viewer struct {
 	detailsErr     error
 	detailsAttempt int
 	// favorite tells that the asset shown is one of the user's favorites,
-	// and favoriteBusy that a change of the mark is on its way.
+	// and favoriteBusy that a change of the mark is on its way; deleteBusy
+	// tells that a move to the trash is.
 	favorite     bool
 	favoriteBusy bool
+	deleteBusy   bool
 	// liveAt is when the press that shows a live photo's motion began,
 	// zero while none does, where it began, and liveOn tells that the
 	// motion plays.
@@ -696,8 +698,8 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 			}
 		}
 	})
-	// The keyboard's arrows walk the timeline, Escape returns to it, and
-	// +, - and 0 zoom.
+	// The keyboard's arrows walk the timeline, Escape returns to it, Delete
+	// moves the photo to the trash, and +, - and 0 zoom.
 	stage.OnKey(func(k ui.KeyEvent) bool {
 		switch k.Key {
 		case ui.KeyLeft:
@@ -709,6 +711,11 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 		case ui.KeyEscape:
 			a.closeViewer()
 			return true
+		case ui.KeyDelete:
+			if k.Mods == 0 {
+				a.trashViewerPhoto()
+				return true
+			}
 		case ui.KeyEqual:
 			if !isVideo() && !animated() && (k.Mods == 0 || k.Mods == ui.Shift) {
 				r := photoRect()
@@ -1394,6 +1401,30 @@ func (a *app) detailsButton(v *viewer) {
 	})
 }
 
+// deleteButton is the page's header button for moving the asset shown to
+// the trash.
+func (a *app) deleteButton(v *viewer) {
+	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed)),
+		style.Opacity(func() float32 {
+			a.rev.Get()
+			if v.deleteBusy {
+				return 0.5
+			}
+			return 1
+		})).Label(locales.SelectionTrash()).Tooltip(locales.SelectionTrash()).
+		KeepFocus()
+	b.Children(func() {
+		ui.Icon(deleteIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+	})
+	b.OnClick(func() {
+		if !v.deleteBusy {
+			a.trashViewerPhoto()
+		}
+	})
+}
+
 // detailFaces are how the details panel is made in the window's theme: the
 // liquid glass of its pane, and the ink of what it says, white over the
 // dark pane of a dark window and near black over the light pane of a light
@@ -1600,6 +1631,42 @@ func (a *app) leaveSimilar() {
 		a.main.similar = nil
 	}
 	a.main.similarBack = nil
+}
+
+// trashViewerPhoto moves the asset the image page shows to the server's
+// trash, taking it out of the timelines loaded and leaving the image page
+// for the one behind it.
+func (a *app) trashViewerPhoto() {
+	v := a.main.viewer
+	if v == nil || v.deleteBusy || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	id := v.id
+	v.deleteBusy = true
+	a.changed()
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		err := moveAssetsToTrash(base, token, []string{id})
+		a.update(func() {
+			if a.main.viewer == v {
+				v.deleteBusy = false
+			}
+			if err != nil {
+				a.notice = locales.MoveToTrashFailed(err.Error())
+				a.changed()
+				return
+			}
+			a.dropPhotosEverywhere(map[string]struct{}{id: {}})
+			a.notice = locales.MovedPhotoToTrash()
+			if a.main.viewer == v && v.id == id {
+				// The page leaves for the one behind it, which no longer
+				// holds the asset.
+				a.closeViewer()
+				return
+			}
+			a.changed()
+		})
+	}()
 }
 
 // detailCopyButton copies a value of the details panel, as the file's name,

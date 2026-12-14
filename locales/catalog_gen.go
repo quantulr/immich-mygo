@@ -2866,6 +2866,18 @@ func (msgs Messages) MoveToTrashTitle(count int) string {
 	return Catalog.Format(msgs.locale, "moveToTrashTitle", map[string]any{"count": count})
 }
 
+// MovedPhotoToTrash says "已将这张照片移到回收站"
+// in the language the app shows.
+func MovedPhotoToTrash() string {
+	return i18n.Say(func(l string) string { return In(l).MovedPhotoToTrash() })
+}
+
+// MovedPhotoToTrash says "已将这张照片移到回收站"
+// in the language of msgs.
+func (msgs Messages) MovedPhotoToTrash() string {
+	return Catalog.Format(msgs.locale, "movedPhotoToTrash", nil)
+}
+
 // MovedToTrashCount says "{count, plural, other {已将 # 项移到回收站}}"
 // in the language the app shows.
 func MovedToTrashCount(count int) string {
