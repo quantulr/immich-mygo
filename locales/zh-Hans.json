@@ -324,6 +324,8 @@
   },
   "trashDaysLeft": "{days, plural, =0 {即将删除} other {# 天}}",
   "trashDeleteDetail": "这些照片会被永久删除，无法恢复。",
+  "trashDeletePhotoDetail": "这张照片会被永久删除，无法恢复。",
+  "trashDeletePhotoTitle": "永久删除这张照片？",
   "trashDeleteTitle": "{count, plural, other {永久删除 # 项？}}",
   "trashRestore": "恢复",
   "unfavoriteFailed": "取消收藏失败：{err}",

@@ -102,10 +102,13 @@ type viewer struct {
 	detailsAttempt int
 	// favorite tells that the asset shown is one of the user's favorites,
 	// and favoriteBusy that a change of the mark is on its way; deleteBusy
-	// tells that a move to the trash is.
+	// tells that a move to the trash or a delete for good is.
 	favorite     bool
 	favoriteBusy bool
 	deleteBusy   bool
+	// trashDelete shows the alert that asks before the asset of the trash
+	// the page shows is deleted for good.
+	trashDelete *ui.Signal[bool]
 	// liveAt is when the press that shows a live photo's motion began,
 	// zero while none does, where it began, and liveOn tells that the
 	// motion plays.
@@ -135,7 +138,8 @@ func (a *app) openPhoto(f *feed, day, index, cols int, section section, page car
 	if !d.loaded || index < 0 || index >= len(d.photos) {
 		return
 	}
-	a.main.viewer = &viewer{focusStage: true, showDetails: a.preferences.DetailsOpen, cols: cols, section: section, page: page}
+	a.main.viewer = &viewer{focusStage: true, showDetails: a.preferences.DetailsOpen, cols: cols, section: section, page: page,
+		trashDelete: ui.NewSignal(false)}
 	a.showViewerPhoto(f, d.key, d.photos[index].ID)
 	a.changed()
 }
@@ -732,7 +736,8 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 		}
 	})
 	// The keyboard's arrows walk the timeline, Escape returns to it, Delete
-	// moves the photo to the trash, and +, - and 0 zoom.
+	// moves the photo to the trash, or deletes one of the trash for good after
+	// asking, and +, - and 0 zoom.
 	stage.OnKey(func(k ui.KeyEvent) bool {
 		switch k.Key {
 		case ui.KeyLeft:
@@ -746,7 +751,7 @@ func (a *app) photoPage(v *viewer, stageSize ui.Reader[ui.Size]) {
 			return true
 		case ui.KeyDelete:
 			if k.Mods == 0 {
-				a.trashViewerPhoto()
+				a.deleteViewerPhoto()
 				return true
 			}
 		case ui.KeyEqual:
@@ -1474,9 +1479,16 @@ func (a *app) detailsButton(v *viewer) {
 	})
 }
 
-// deleteButton is the page's header button for moving the asset shown to
-// the trash.
+// deleteButton is the page's header button for deleting the asset shown: a
+// timeline's moves to the trash, and the trash's deletes for good after an
+// alert asks.
 func (a *app) deleteButton(v *viewer) {
+	label := func() string {
+		if v.feed == &a.main.trash {
+			return locales.DeletePermanently()
+		}
+		return locales.SelectionTrash()
+	}
 	b := ui.ButtonBase().Style(style.Width(28), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center),
 		style.Hover(style.Background(style.Palette.SurfaceHover)),
 		style.Pressed(style.Background(style.Palette.SurfacePressed)),
@@ -1486,16 +1498,19 @@ func (a *app) deleteButton(v *viewer) {
 				return 0.5
 			}
 			return 1
-		})).Label(locales.SelectionTrash()).Tooltip(locales.SelectionTrash()).
+		})).Label(label).Tooltip(label).
 		KeepFocus()
 	b.Children(func() {
 		ui.Icon(deleteIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
 	})
 	b.OnClick(func() {
 		if !v.deleteBusy {
-			a.trashViewerPhoto()
+			a.deleteViewerPhoto()
 		}
 	})
+	ui.AlertDialog(v.trashDelete, locales.TrashDeletePhotoTitle(), locales.TrashDeletePhotoDetail(),
+		ui.AlertButton{Label: locales.CommonCancel()},
+		ui.AlertButton{Label: locales.DeletePermanently(), Destructive: true, OnClick: a.deleteViewerPhotoPermanently})
 }
 
 // detailFaces are how the details panel is made in the window's theme: the
@@ -1704,6 +1719,83 @@ func (a *app) leaveSimilar() {
 		a.main.similar = nil
 	}
 	a.main.similarBack = nil
+}
+
+// deleteViewerPhoto deletes the asset the image page shows: a timeline's is
+// moved to the trash at once, and the trash's is deleted for good after an
+// alert asks.
+func (a *app) deleteViewerPhoto() {
+	v := a.main.viewer
+	if v == nil || v.deleteBusy {
+		return
+	}
+	if v.feed == &a.main.trash {
+		v.trashDelete.Set(true)
+		return
+	}
+	a.trashViewerPhoto()
+}
+
+// deleteViewerPhotoPermanently deletes the asset the trash page shows from
+// the server for good, taking it out of the timelines loaded and walking to
+// the photo beside it: the next one, or the one before when none is after it
+// or the page walked back twice in a row.
+func (a *app) deleteViewerPhotoPermanently() {
+	v := a.main.viewer
+	if v == nil || v.feed != &a.main.trash || v.deleteBusy || v.photo() == nil ||
+		a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	id := v.id
+	// The page walks off the asset before it goes, so that the photo
+	// beside it shows at once.
+	dir := 1
+	if v.backStreak >= 2 {
+		dir = -1
+	}
+	if !a.viewerNeighbor(dir) {
+		dir = -dir
+		if !a.viewerNeighbor(dir) {
+			dir = 0
+		}
+	}
+	v.deleteBusy = true
+	if dir != 0 {
+		v.navDir = dir
+		a.viewerMoveBy(dir)
+		if v.id == id && v.pendingKey == "" {
+			// The page stayed after all: it leaves when the asset does.
+			dir = 0
+		}
+	}
+	a.changed()
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		err := deleteAssetsPermanently(base, token, []string{id})
+		a.update(func() {
+			if a.main.viewer == v {
+				v.deleteBusy = false
+			}
+			if err != nil {
+				a.notice = locales.DeletePermanentlyFailed(err.Error())
+				a.changed()
+				return
+			}
+			set := map[string]struct{}{id: {}}
+			dropPhotos(&a.main.trash, set)
+			a.dropPhotosEverywhere(set)
+			delete(a.main.trashAt, id)
+			delete(a.main.trashAsked, id)
+			a.main.albums.stale = true
+			a.notice = locales.DeletedPermanentlyCount(1)
+			if dir == 0 && a.main.viewer == v && v.id == id {
+				// The page had nowhere to go: it leaves now the asset has.
+				a.closeViewer()
+				return
+			}
+			a.changed()
+		})
+	}()
 }
 
 // trashViewerPhoto moves the asset the image page shows to the server's

@@ -3802,6 +3802,30 @@ func (msgs Messages) TrashDeleteDetail() string {
 	return Catalog.Format(msgs.locale, "trashDeleteDetail", nil)
 }
 
+// TrashDeletePhotoDetail says "这张照片会被永久删除，无法恢复。"
+// in the language the app shows.
+func TrashDeletePhotoDetail() string {
+	return i18n.Say(func(l string) string { return In(l).TrashDeletePhotoDetail() })
+}
+
+// TrashDeletePhotoDetail says "这张照片会被永久删除，无法恢复。"
+// in the language of msgs.
+func (msgs Messages) TrashDeletePhotoDetail() string {
+	return Catalog.Format(msgs.locale, "trashDeletePhotoDetail", nil)
+}
+
+// TrashDeletePhotoTitle says "永久删除这张照片？"
+// in the language the app shows.
+func TrashDeletePhotoTitle() string {
+	return i18n.Say(func(l string) string { return In(l).TrashDeletePhotoTitle() })
+}
+
+// TrashDeletePhotoTitle says "永久删除这张照片？"
+// in the language of msgs.
+func (msgs Messages) TrashDeletePhotoTitle() string {
+	return Catalog.Format(msgs.locale, "trashDeletePhotoTitle", nil)
+}
+
 // TrashDeleteTitle says "{count, plural, other {永久删除 # 项？}}"
 // in the language the app shows.
 func TrashDeleteTitle(count int) string {

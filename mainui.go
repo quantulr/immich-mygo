@@ -1015,12 +1015,14 @@ func (a *app) cardHeader() {
 				return a.main.viewer
 			}, func(v *viewer) {
 				if v != nil {
-					a.favoriteButton(v)
+					if v.feed != &a.main.trash {
+						// The trash restores or deletes its assets, not marks
+						// them as favorites.
+						a.favoriteButton(v)
+					}
 					a.similarButton(v)
 					a.detailsButton(v)
-					if v.feed != &a.main.trash {
-						a.deleteButton(v)
-					}
+					a.deleteButton(v)
 				}
 			})
 		})

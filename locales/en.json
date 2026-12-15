@@ -314,6 +314,8 @@
   "tileVideoNumber": "Video {n}",
   "trashDaysLeft": "{days, plural, =0 {Deleting soon} one {# day left} other {# days left}}",
   "trashDeleteDetail": "These photos will be deleted for good and can't be restored.",
+  "trashDeletePhotoDetail": "This photo will be deleted for good and can't be restored.",
+  "trashDeletePhotoTitle": "Delete this photo permanently?",
   "trashDeleteTitle": "{count, plural, one {Delete # item permanently?} other {Delete # items permanently?}}",
   "trashRestore": "Restore",
   "unfavoriteFailed": "Couldn't remove from favorites: {err}",
