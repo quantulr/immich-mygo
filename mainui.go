@@ -2899,9 +2899,11 @@ func (a *app) dayHeading(f *feed, i int, d *timelineDay) {
 		// month, not the first day of it.
 		title, week = bucketMonthTitle(d.bucket, time.Now()), ""
 	}
-	// A day the timeline shows loads as its heading comes into view. The
-	// next frame shows that it is on its way.
-	if !d.loaded && !d.loading && d.err == nil && d.bucket != "" {
+	// A day the timeline shows loads as its heading comes into view, and so
+	// does one that kept its photos while its bucket changed, which the
+	// count alone already took in. The next frame shows that it is on its
+	// way.
+	if (!d.loaded || d.reload) && !d.loading && d.err == nil && d.bucket != "" {
 		a.loadDay(f, i)
 		c.After(0, a.changed)
 	}
@@ -5108,8 +5110,39 @@ func mergeDays(previous, buckets []*timelineDay) []*timelineDay {
 			d.err = nil
 			days = append(days, d)
 		}
+		// The fresh count of the bucket tells what its kept days hold
+		// together: an asset left from a day on screen, and the count the
+		// timeline shows takes it in now rather than when the bucket loads
+		// again.
+		countDays(kept, b.count)
 	}
 	return days
+}
+
+// countDays makes the days of a bucket kept by mergeDays add up to the count
+// the server now gives the bucket. The day each asset left is known only when
+// the bucket loads again, so the difference goes to the days that still hold
+// assets, keeping the count the timeline shows exact meanwhile.
+func countDays(days []*timelineDay, count int) {
+	sum := 0
+	for _, d := range days {
+		sum += d.count
+	}
+	delta := count - sum
+	for _, d := range days {
+		switch {
+		case delta > 0:
+			d.count += delta
+			delta = 0
+		case delta < 0 && d.count > 0:
+			n := min(d.count, -delta)
+			d.count -= n
+			delta += n
+		}
+		if delta == 0 {
+			break
+		}
+	}
 }
 
 // loadTimeline loads a timeline off the UI thread, the user's photos,
