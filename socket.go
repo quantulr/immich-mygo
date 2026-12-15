@@ -77,6 +77,10 @@ type serverChanges struct {
 	// gone is the ID of an album the server deleted, whose page closes
 	// when it is open.
 	gone string
+	// trash tells that assets entered or left the trash, or left it for
+	// good, so that the times the trash page keeps for them stand for a
+	// stay that ended and are read again.
+	trash bool
 	// favorites are the assets whose favorite mark changed, which the
 	// days loaded take at once, the image page included.
 	favorites map[string]bool
@@ -93,6 +97,7 @@ func (c *serverChanges) merge(o serverChanges) {
 	if o.gone != "" {
 		c.gone = o.gone
 	}
+	c.trash = c.trash || o.trash
 	for id, favorite := range o.favorites {
 		if c.favorites == nil {
 			c.favorites = make(map[string]bool, len(o.favorites))
@@ -103,7 +108,7 @@ func (c *serverChanges) merge(o serverChanges) {
 
 // empty tells that nothing changed that a page would show.
 func (c serverChanges) empty() bool {
-	return !c.assets && !c.albums && c.album == "" && c.gone == "" && len(c.favorites) == 0
+	return !c.assets && !c.albums && c.album == "" && c.gone == "" && !c.trash && len(c.favorites) == 0
 }
 
 // followServer follows the server's changes until signOut does not.
@@ -436,7 +441,7 @@ func (a *app) socketChangesOf(name string, args []json.RawMessage) (serverChange
 		}
 		return serverChanges{assets: true, favorites: favorites}, true
 	case "on_asset_trash", "on_asset_restore", "on_asset_delete":
-		return serverChanges{assets: true, albums: true}, true
+		return serverChanges{assets: true, albums: true, trash: true}, true
 	case "on_asset_hidden":
 		return serverChanges{assets: true}, true
 	case "on_album_update":
@@ -577,7 +582,14 @@ func (a *app) applyServerChanges(change serverChanges) {
 		a.main.photos.stale = true
 		a.main.favorites.stale = true
 		a.main.albumFeed.stale = true
+		a.main.trash.stale = true
 		a.main.explore.stale = true
+	}
+	if change.trash {
+		// A time the trash page kept stands for an asset's stay in the
+		// trash that ended: the tiles read them again as they show.
+		a.main.trashAt = nil
+		a.main.trashAsked = nil
 	}
 	if change.album != "" && a.main.albumFeed.source.album == change.album {
 		a.main.albumFeed.stale = true

@@ -133,6 +133,7 @@ const (
 	sectionFavorites
 	sectionAlbums
 	sectionExplore
+	sectionTrash
 )
 
 func (s section) title() string {
@@ -143,6 +144,8 @@ func (s section) title() string {
 		return locales.CommonAlbums()
 	case sectionExplore:
 		return locales.CommonExplore()
+	case sectionTrash:
+		return locales.CommonTrash()
 	default:
 		return locales.CommonPhotos()
 	}
@@ -507,6 +510,22 @@ type mainState struct {
 	photos    feed
 	favorites feed
 	albums    feed
+	// trash is the section's page of the assets in the server's trash.
+	trash feed
+	// trashDays is how many days the server keeps a trashed asset before
+	// deleting it for good, 0 until the trash page reads the server's
+	// configuration; trashDaysBusy tells that it is on its way.
+	trashDays     int
+	trashDaysBusy bool
+	// trashAt is when the server's trash took each asset, by asset ID: the
+	// time the record last changed, as Immich tells no trash time of its
+	// own. A tile asks for one when the page shows it.
+	trashAt map[string]time.Time
+	// trashAsked are the assets the page asked for, a failed ask among
+	// them, so that a tile does not ask on every frame; trashAsking are
+	// those on their way now.
+	trashAsked  map[string]bool
+	trashAsking map[string]bool
 	// explore is the Explore page: the day's memories and the people,
 	// loaded when it first shows.
 	explore exploreState
@@ -582,6 +601,8 @@ func (m *mainState) current() *feed {
 			return &m.albumFeed
 		}
 		return &m.albums
+	case sectionTrash:
+		return &m.trash
 	default:
 		return &m.photos
 	}
@@ -626,6 +647,7 @@ var (
 	uploadIcon      = svgIcon(`<path d="M8 10.4V2.8"/><path d="M5.1 5.6L8 2.7l2.9 2.9"/><path d="M2.9 9.6v2.5a1.4 1.4 0 0 0 1.4 1.4h7.4a1.4 1.4 0 0 0 1.4-1.4V9.6"/>`)
 	renameIcon      = svgIcon(`<path d="M3.1 12.9l.8-3.1 7.3-7.3a1.5 1.5 0 0 1 2.1 0l.2.2a1.5 1.5 0 0 1 0 2.1l-7.3 7.3z"/><path d="M9.8 3.9l2.3 2.3"/>`)
 	deleteIcon      = svgIcon(`<path d="M3.2 4.6h9.6"/><path d="M6.4 4.6V3.4a.9.9 0 0 1 .9-.9h1.4a.9.9 0 0 1 .9.9v1.2"/><path d="M4.7 4.6l.6 8a1 1 0 0 0 1 .9h3.4a1 1 0 0 0 1-.9l.6-8"/><path d="M6.8 7v4"/><path d="M9.2 7v4"/>`)
+	clockIcon       = svgIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M8 4.9V8l2.2 1.4"/>`)
 	searchIcon      = svgIcon(`<circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2l3.3 3.3"/>`)
 	signOutIcon     = svgIcon(`<path d="M6.6 3H4.7A1.7 1.7 0 0 0 3 4.7v6.6A1.7 1.7 0 0 0 4.7 13h1.9"/><path d="M10.2 5.4L12.8 8l-2.6 2.6"/><path d="M6.6 8h6.2"/>`)
 	errorIcon       = svgIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M8 5.2v3.4"/><path d="M8 10.9v.1"/>`)
@@ -783,6 +805,9 @@ func (a *app) mainSidebar() {
 		a.sideSection(sectionFavorites, favoritesIcon)
 		a.sideSection(sectionAlbums, albumsIcon)
 		a.sideSection(sectionExplore, exploreIcon)
+		// The trash stands apart from the pages of the timeline.
+		ui.Box().Style(style.Height(1), style.Background(style.Palette.Border), style.Margin(6, 8, 6, 8))
+		a.sideSection(sectionTrash, deleteIcon)
 	})
 	ui.Spacer()
 	ui.Show(func() bool {
@@ -988,7 +1013,9 @@ func (a *app) cardHeader() {
 					a.favoriteButton(v)
 					a.similarButton(v)
 					a.detailsButton(v)
-					a.deleteButton(v)
+					if v.feed != &a.main.trash {
+						a.deleteButton(v)
+					}
 				}
 			})
 		})
@@ -1243,6 +1270,11 @@ func (a *app) timelineShown() bool {
 	}
 	if a.main.section == sectionExplore {
 		// Its page shows no timeline of its own to choose.
+		return false
+	}
+	if a.main.section == sectionTrash {
+		// The trash holds assets already out of the timeline, which it has
+		// no actions for.
 		return false
 	}
 	f := a.main.current()
@@ -2397,6 +2429,10 @@ func (a *app) sectionBody() {
 				a.emptyState(albumsIcon, locales.EmptyAlbum(), locales.EmptyAlbumDetail(), locales.CommonRefresh(), a.refreshSection)
 				return
 			}
+			if k.section == sectionTrash {
+				a.emptyState(deleteIcon, locales.EmptyTrash(), locales.EmptyTrashDetail(), locales.CommonRefresh(), a.refreshSection)
+				return
+			}
 			title, detail := locales.EmptyPhotos(), locales.EmptyPhotosDetail()
 			if k.section == sectionFavorites {
 				title, detail = locales.EmptyFavorites(), locales.EmptyFavoritesDetail()
@@ -3082,6 +3118,9 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 		// later frame.
 		ui.Effect(func() {
 			a.rev.Get()
+			if f.source.trashed && a.main.trashDays > 0 {
+				a.requestTrashTime(p)
+			}
 			switch {
 			case p.Bm != nil:
 				a.thumbs.touch(p)
@@ -3136,6 +3175,12 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 			return p != nil && p.Favorite && !f.source.favorites
 		}, func() {
 			a.favoriteBadge()
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return p != nil && f.source.trashed && a.trashTimeShown(p.ID)
+		}, func() {
+			a.trashDaysBadge(p.ID)
 		})
 		ui.Show(func() bool {
 			a.rev.Get()
@@ -3275,6 +3320,38 @@ func (m *albumSpotlightPaint) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]flo
 func (a *app) favoriteBadge() {
 	ui.Box().Style(style.Position(style.Absolute), style.Right(6), style.Top(6), style.Width(20), style.Height(20), style.Radius(10), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center), style.Justify(style.Center)).Label(locales.CommonFavorited()).Children(func() {
 		ui.Icon(favoritesOnIcon).Style(style.Width(12), style.Height(12), style.TextColor(style.Hex("#ffffff")))
+	})
+}
+
+// trashTimeShown tells that a tile of the trash can count down: the server's
+// days are known, and so is when its trash took the asset.
+func (a *app) trashTimeShown(id string) bool {
+	if a.main.trashDays <= 0 {
+		return false
+	}
+	at, ok := a.main.trashAt[id]
+	return ok && !at.IsZero()
+}
+
+// trashDaysText is the countdown a tile of the trash shows: the days the
+// server keeps the asset before deleting it for good.
+func (a *app) trashDaysText(id string) string {
+	at, ok := a.main.trashAt[id]
+	if !ok || at.IsZero() {
+		return ""
+	}
+	return locales.TrashDaysLeft(trashDaysLeft(a.main.trashDays, at, time.Now()))
+}
+
+// trashDaysBadge marks a tile of the trash with the days it has left before
+// the server deletes it for good.
+func (a *app) trashDaysBadge(id string) {
+	ui.Row().Style(style.Position(style.Absolute), style.Right(6), style.Bottom(6), style.Height(20), style.Padding(0, 6), style.Gap(4), style.Radius(10), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center)).Children(func() {
+		ui.Icon(clockIcon).Style(style.Width(10), style.Height(10), style.TextColor(style.Hex("#ffffff")))
+		ui.Text(func() string {
+			a.rev.Get()
+			return a.trashDaysText(id)
+		}).Style(style.FontSize(10.5), style.TextColor(style.Hex("#ffffff")))
 	})
 }
 
@@ -5040,6 +5117,12 @@ func (a *app) selectSection(s section) {
 		a.main.albumOpen = nil
 	}
 	a.main.section = s
+	if s == sectionTrash {
+		// The days the trash counts down come from the server's config;
+		// the times that failed to load are asked for again.
+		a.main.trashAsked = nil
+		a.loadTrashDays()
+	}
 	// Choosing a section shows its own page, not one it opened before.
 	a.main.explore.open = exploreHome
 	a.main.explore.filtersOpen.Set(false)
@@ -5059,13 +5142,18 @@ func (a *app) selectSection(s section) {
 		a.loadAlbums(f)
 		return
 	}
-	f.source = timelineSource{favorites: s == sectionFavorites}
+	f.source = timelineSource{favorites: s == sectionFavorites, trashed: s == sectionTrash}
 	a.loadTimeline(f)
 }
 
 // refreshSection loads the section shown again.
 func (a *app) refreshSection() {
 	a.endSelect()
+	if a.main.section == sectionTrash {
+		// The times the tiles could not read are asked for again.
+		a.main.trashAsked = nil
+		a.loadTrashDays()
+	}
 	if a.main.section == sectionExplore {
 		a.retryExploreMemories()
 		a.retryExplorePeople()
@@ -5267,6 +5355,31 @@ func (a *app) loadClipEnabled() {
 					s.mode.Set(searchFileName)
 				}
 			}
+		})
+	}()
+}
+
+// loadTrashDays asks the server how many days it keeps the assets it
+// trashes, which the trash page's countdown reads.
+func (a *app) loadTrashDays() {
+	m := &a.main
+	if m.trashDaysBusy || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	m.trashDaysBusy = true
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		days, err := fetchServerTrashDays(base, token)
+		a.update(func() {
+			if u := a.login.user; u == nil || u.Token != token {
+				return
+			}
+			m.trashDaysBusy = false
+			if err != nil || days == m.trashDays {
+				return
+			}
+			m.trashDays = days
+			a.changed()
 		})
 	}()
 }
@@ -5584,6 +5697,57 @@ func (a *app) loadTimeline(f *feed) {
 			a.loadDay(f, 0)
 			// An album opened for a photo may want the month holding it.
 			a.revealAlbumPhoto()
+		})
+	}()
+}
+
+// trashLoads is how many trash times the page asks the server for at once:
+// the tiles beyond wait for a later frame, as the thumbnails' do.
+var trashLoads = make(chan struct{}, 4)
+
+// requestTrashTime asks when the server's trash took a photo, which its
+// tile counts down. Only a few load at once, and a photo the page asked for
+// already does not ask again.
+func (a *app) requestTrashTime(p *photo) {
+	m := &a.main
+	if p == nil || a.login.user == nil || a.login.user.Token == "" {
+		return
+	}
+	if _, ok := m.trashAt[p.ID]; ok || m.trashAsked[p.ID] || m.trashAsking[p.ID] {
+		return
+	}
+	select {
+	case trashLoads <- struct{}{}:
+	default:
+		return
+	}
+	if m.trashAsked == nil {
+		m.trashAsked = make(map[string]bool)
+	}
+	if m.trashAsking == nil {
+		m.trashAsking = make(map[string]bool)
+	}
+	m.trashAsked[p.ID] = true
+	m.trashAsking[p.ID] = true
+	base, token := a.login.serverURL, a.login.user.Token
+	go func() {
+		at, err := fetchTrashTime(base, token, p.ID)
+		// The slot goes before the result is published: the state change
+		// that shows it asks the tiles waiting again, and they must find
+		// the slot free.
+		<-trashLoads
+		a.update(func() {
+			if u := a.login.user; u == nil || u.Token != token {
+				return
+			}
+			delete(m.trashAsking, p.ID)
+			if err == nil && !at.IsZero() {
+				if m.trashAt == nil {
+					m.trashAt = make(map[string]time.Time, 16)
+				}
+				m.trashAt[p.ID] = at
+			}
+			a.changed()
 		})
 	}()
 }

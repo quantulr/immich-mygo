@@ -1709,10 +1709,11 @@ func (a *app) leaveSimilar() {
 // trashViewerPhoto moves the asset the image page shows to the server's
 // trash, taking it out of the timelines loaded and walking to the photo
 // beside it: the next one, or the one before when none is after it or the
-// page walked back twice in a row.
+// page walked back twice in a row. A photo the trash page shows is already
+// there, and stays.
 func (a *app) trashViewerPhoto() {
 	v := a.main.viewer
-	if v == nil || v.deleteBusy || v.photo() == nil || a.login.user == nil || a.login.user.Token == "" {
+	if v == nil || v.feed == &a.main.trash || v.deleteBusy || v.photo() == nil || a.login.user == nil || a.login.user.Token == "" {
 		return
 	}
 	id := v.id

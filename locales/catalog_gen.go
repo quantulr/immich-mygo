@@ -982,6 +982,18 @@ func (msgs Messages) CommonSettings() string {
 	return Catalog.Format(msgs.locale, "commonSettings", nil)
 }
 
+// CommonTrash says "回收站"
+// in the language the app shows.
+func CommonTrash() string {
+	return i18n.Say(func(l string) string { return In(l).CommonTrash() })
+}
+
+// CommonTrash says "回收站"
+// in the language of msgs.
+func (msgs Messages) CommonTrash() string {
+	return Catalog.Format(msgs.locale, "commonTrash", nil)
+}
+
 // CommonUnfavorite says "取消收藏"
 // in the language the app shows.
 func CommonUnfavorite() string {
@@ -1436,6 +1448,30 @@ func EmptyPhotosDetail() string {
 // in the language of msgs.
 func (msgs Messages) EmptyPhotosDetail() string {
 	return Catalog.Format(msgs.locale, "emptyPhotosDetail", nil)
+}
+
+// EmptyTrash says "回收站是空的"
+// in the language the app shows.
+func EmptyTrash() string {
+	return i18n.Say(func(l string) string { return In(l).EmptyTrash() })
+}
+
+// EmptyTrash says "回收站是空的"
+// in the language of msgs.
+func (msgs Messages) EmptyTrash() string {
+	return Catalog.Format(msgs.locale, "emptyTrash", nil)
+}
+
+// EmptyTrashDetail says "移到回收站的照片会出现在这里，可以稍后在 Immich 中恢复。"
+// in the language the app shows.
+func EmptyTrashDetail() string {
+	return i18n.Say(func(l string) string { return In(l).EmptyTrashDetail() })
+}
+
+// EmptyTrashDetail says "移到回收站的照片会出现在这里，可以稍后在 Immich 中恢复。"
+// in the language of msgs.
+func (msgs Messages) EmptyTrashDetail() string {
+	return Catalog.Format(msgs.locale, "emptyTrashDetail", nil)
 }
 
 // ErrAlbumID says "相册的编号无效，请刷新"
@@ -3656,6 +3692,18 @@ func TileVideoNumber(n int) string {
 // in the language of msgs.
 func (msgs Messages) TileVideoNumber(n int) string {
 	return Catalog.Format(msgs.locale, "tileVideoNumber", map[string]any{"n": n})
+}
+
+// TrashDaysLeft says "{days, plural, =0 {即将删除} other {剩余 # 天}}"
+// in the language the app shows.
+func TrashDaysLeft(days int) string {
+	return i18n.Say(func(l string) string { return In(l).TrashDaysLeft(days) })
+}
+
+// TrashDaysLeft says "{days, plural, =0 {即将删除} other {剩余 # 天}}"
+// in the language of msgs.
+func (msgs Messages) TrashDaysLeft(days int) string {
+	return Catalog.Format(msgs.locale, "trashDaysLeft", map[string]any{"days": days})
 }
 
 // UnfavoriteFailed says "取消收藏失败：{err}"

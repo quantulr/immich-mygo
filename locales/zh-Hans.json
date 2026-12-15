@@ -79,6 +79,7 @@
   "commonSelect": "选择",
   "commonSelectedSuffix": "，已选中",
   "commonSettings": "设置",
+  "commonTrash": "回收站",
   "commonUnfavorite": "取消收藏",
   "commonUnknown": "未知",
   "commonVideo": "视频",
@@ -117,6 +118,8 @@
   "emptyNothing": "还没有内容",
   "emptyPhotos": "还没有照片",
   "emptyPhotosDetail": "上传照片到 Immich 后，它们会出现在这里。",
+  "emptyTrash": "回收站是空的",
+  "emptyTrashDetail": "移到回收站的照片会出现在这里，可以稍后在 Immich 中恢复。",
   "errAlbumID": "相册的编号无效，请刷新",
   "errAlbumNoPhotos": "没有可添加的照片",
   "errAlbumNoPhotosRemove": "没有可移除的照片",
@@ -312,6 +315,7 @@
       "n": { "type": "int" }
     }
   },
+  "trashDaysLeft": "{days, plural, =0 {即将删除} other {剩余 # 天}}",
   "unfavoriteFailed": "取消收藏失败：{err}",
   "unfavoritedCount": "{count, plural, other {已取消收藏 # 项}}",
   "unfavoriting": "正在取消收藏",

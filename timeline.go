@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -144,11 +145,14 @@ type person struct {
 }
 
 // timelineSource is whose assets a timeline shows: the user's, their
-// favorites, or an album's.
+// favorites, an album's, or those in the server's trash.
 type timelineSource struct {
 	favorites bool
 	// album is the ID of the album whose assets the timeline shows, or "".
 	album string
+	// trashed tells that the timeline shows the assets in the server's
+	// trash, whatever their visibility.
+	trashed bool
 }
 
 // fetchTimelineDays returns the timeline's time buckets, newest first, each
@@ -163,7 +167,7 @@ func fetchTimelineDays(base, token string, src timelineSource) ([]*timelineDay, 
 		return nil, err
 	}
 	order := immichapi.AssetOrderDesc
-	albumID, favorite, visibility, err := sourceParams(src)
+	albumID, favorite, trashed, visibility, err := sourceParams(src)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +175,7 @@ func fetchTimelineDays(base, token string, src timelineSource) ([]*timelineDay, 
 		Order:      &order,
 		AlbumId:    albumID,
 		IsFavorite: favorite,
+		IsTrashed:  trashed,
 		Visibility: visibility,
 	}
 	resp, err := client.GetTimeBucketsWithResponse(ctx, params)
@@ -198,17 +203,18 @@ func fetchTimelineDays(base, token string, src timelineSource) ([]*timelineDay, 
 	return days, nil
 }
 
-// sourceParams is what a timeline's queries ask for: an album's assets, or
-// those of the whole timeline, or its favorites. An album shows its assets
-// whatever their visibility.
-func sourceParams(src timelineSource) (albumID *uuid.UUID, favorite *bool, visibility *immichapi.AssetVisibility, err error) {
+// sourceParams is what a timeline's queries ask for: an album's assets, those
+// of the whole timeline, its favorites, or its trash. An album shows its
+// assets whatever their visibility, and the trash shows the assets in it
+// whatever visibility they had.
+func sourceParams(src timelineSource) (albumID *uuid.UUID, favorite, trashed *bool, visibility *immichapi.AssetVisibility, err error) {
 	if src.album != "" {
 		id, err := uuid.Parse(src.album)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		albumID = &id
-	} else {
+	} else if !src.trashed {
 		visible := immichapi.Timeline
 		visibility = &visible
 	}
@@ -216,7 +222,11 @@ func sourceParams(src timelineSource) (albumID *uuid.UUID, favorite *bool, visib
 		yes := true
 		favorite = &yes
 	}
-	return albumID, favorite, visibility, nil
+	if src.trashed {
+		yes := true
+		trashed = &yes
+	}
+	return albumID, favorite, trashed, visibility, nil
 }
 
 // fetchBucketDays returns the days a bucket of a timeline holds, newest
@@ -236,7 +246,7 @@ func fetchBucketDays(base, token, bucket string, src timelineSource) ([]*timelin
 // fetchBucket returns the days of one bucket of a timeline.
 func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, bucket string, src timelineSource) ([]*timelineDay, error) {
 	order := immichapi.AssetOrderDesc
-	albumID, favorite, visibility, err := sourceParams(src)
+	albumID, favorite, trashed, visibility, err := sourceParams(src)
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +255,7 @@ func fetchBucket(ctx context.Context, client *immichapi.ClientWithResponses, buc
 		Order:      &order,
 		AlbumId:    albumID,
 		IsFavorite: favorite,
+		IsTrashed:  trashed,
 		Visibility: visibility,
 	}
 	resp, err := client.GetTimeBucketWithResponse(ctx, params)
@@ -375,6 +386,30 @@ func fetchClipEnabled(base, token string) (bool, error) {
 		return false, errors.New(locales.ErrNoConfig())
 	}
 	return resp.JSON200.MachineLearning.Clip.Enabled, nil
+}
+
+// fetchServerTrashDays returns how many days the server keeps a trashed
+// asset before deleting it for good, which the trash page counts down.
+func fetchServerTrashDays(base, token string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	client, err := immichClient(base, token)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.GetServerConfigWithResponse(ctx)
+	if err != nil {
+		return 0, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(),
+		locales.ErrConfigRead()); err != nil {
+		return 0, err
+	}
+	if resp.JSON200 == nil {
+		return 0, errors.New(locales.ErrNoConfig())
+	}
+	return resp.JSON200.TrashDays, nil
 }
 
 // fetchSearchPage returns a page of the results of a search, page 1 first,
@@ -928,6 +963,52 @@ func fetchAssetDetails(base, token, id string) (*assetDetails, error) {
 		}
 	}
 	return ad, nil
+}
+
+// fetchTrashTime returns when the server's trash took an asset. Immich
+// tells no trash time of an asset of its own; the record's updated time
+// moves as the asset enters the trash, and stands for it.
+func fetchTrashTime(base, token, id string) (time.Time, error) {
+	assetID, err := uuid.Parse(id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+
+	client, err := immichClient(base, token)
+	if err != nil {
+		return time.Time{}, err
+	}
+	resp, err := client.GetAssetInfoWithResponse(ctx, assetID, &immichapi.GetAssetInfoParams{})
+	if err != nil {
+		return time.Time{}, requestError(err)
+	}
+	if err := statusErr(resp.StatusCode(), resp.Status(),
+		locales.ErrAssetNotFound()); err != nil {
+		return time.Time{}, err
+	}
+	if resp.JSON200 == nil {
+		return time.Time{}, errors.New(locales.ErrNoDetails())
+	}
+	return resp.JSON200.UpdatedAt, nil
+}
+
+// trashDaysLeft is how many days the server's trash has left for an asset
+// it took at at, rounding up a part of a day, and zero once its days ran
+// out.
+func trashDaysLeft(days int, at, now time.Time) int {
+	total := time.Duration(days) * 24 * time.Hour
+	left := total - now.Sub(at)
+	if left <= 0 {
+		return 0
+	}
+	if left > total {
+		// A clock ahead of the server's would otherwise count past the
+		// days the trash keeps.
+		left = total
+	}
+	return int(math.Ceil(float64(left) / float64(24*time.Hour)))
 }
 
 // setAssetFavorite marks an asset as a favorite, or takes the mark away,
