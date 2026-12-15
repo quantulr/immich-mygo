@@ -1082,6 +1082,48 @@ func moveAssetsToTrash(base, token string, ids []string) error {
 	return bulkStatusErr(resp.StatusCode(), resp.Status())
 }
 
+// restoreTrashedAssets takes the assets out of the server's trash.
+func restoreTrashedAssets(base, token string, ids []string) error {
+	assets := assetIDs(ids)
+	if len(assets) == 0 {
+		return errors.New(locales.ErrNoPhotos())
+	}
+	client, err := immichClientTimeout(base, token, bulkTimeout)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bulkTimeout)
+	defer cancel()
+	resp, err := client.RestoreAssetsWithResponse(ctx,
+		immichapi.BulkIdsDto{Ids: assets})
+	if err != nil {
+		return requestError(err)
+	}
+	return bulkStatusErr(resp.StatusCode(), resp.Status())
+}
+
+// deleteAssetsPermanently deletes the assets from the server for good,
+// rather than moving them to its trash.
+func deleteAssetsPermanently(base, token string, ids []string) error {
+	assets := assetIDs(ids)
+	if len(assets) == 0 {
+		return errors.New(locales.ErrNoPhotos())
+	}
+	client, err := immichClientTimeout(base, token, bulkTimeout)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bulkTimeout)
+	defer cancel()
+	force := true
+	resp, err := client.DeleteAssetsWithResponse(ctx,
+		immichapi.AssetBulkDeleteDto{Ids: assets, Force: &force})
+	if err != nil {
+		return requestError(err)
+	}
+	return bulkStatusErr(resp.StatusCode(), resp.Status())
+}
+
 // assetIDs are the IDs of ids that the server can take, as UUIDs.
 func assetIDs(ids []string) []uuid.UUID {
 	out := make([]uuid.UUID, 0, len(ids))

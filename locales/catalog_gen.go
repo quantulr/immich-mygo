@@ -1126,6 +1126,54 @@ func (msgs Messages) CountSelected(count int) string {
 	return Catalog.Format(msgs.locale, "countSelected", map[string]any{"count": count})
 }
 
+// DeletePermanently says "永久删除"
+// in the language the app shows.
+func DeletePermanently() string {
+	return i18n.Say(func(l string) string { return In(l).DeletePermanently() })
+}
+
+// DeletePermanently says "永久删除"
+// in the language of msgs.
+func (msgs Messages) DeletePermanently() string {
+	return Catalog.Format(msgs.locale, "deletePermanently", nil)
+}
+
+// DeletePermanentlyFailed says "删除失败：{err}"
+// in the language the app shows.
+func DeletePermanentlyFailed(err string) string {
+	return i18n.Say(func(l string) string { return In(l).DeletePermanentlyFailed(err) })
+}
+
+// DeletePermanentlyFailed says "删除失败：{err}"
+// in the language of msgs.
+func (msgs Messages) DeletePermanentlyFailed(err string) string {
+	return Catalog.Format(msgs.locale, "deletePermanentlyFailed", map[string]any{"err": err})
+}
+
+// DeletedPermanentlyCount says "{count, plural, other {已永久删除 # 项}}"
+// in the language the app shows.
+func DeletedPermanentlyCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DeletedPermanentlyCount(count) })
+}
+
+// DeletedPermanentlyCount says "{count, plural, other {已永久删除 # 项}}"
+// in the language of msgs.
+func (msgs Messages) DeletedPermanentlyCount(count int) string {
+	return Catalog.Format(msgs.locale, "deletedPermanentlyCount", map[string]any{"count": count})
+}
+
+// DeletingPermanently says "正在删除"
+// in the language the app shows.
+func DeletingPermanently() string {
+	return i18n.Say(func(l string) string { return In(l).DeletingPermanently() })
+}
+
+// DeletingPermanently says "正在删除"
+// in the language of msgs.
+func (msgs Messages) DeletingPermanently() string {
+	return Catalog.Format(msgs.locale, "deletingPermanently", nil)
+}
+
 // DetailCamera says "相机"
 // in the language the app shows.
 func DetailCamera() string {
@@ -3070,6 +3118,42 @@ func (msgs Messages) RemovingFromAlbum() string {
 	return Catalog.Format(msgs.locale, "removingFromAlbum", nil)
 }
 
+// RestoreFailed says "恢复失败：{err}"
+// in the language the app shows.
+func RestoreFailed(err string) string {
+	return i18n.Say(func(l string) string { return In(l).RestoreFailed(err) })
+}
+
+// RestoreFailed says "恢复失败：{err}"
+// in the language of msgs.
+func (msgs Messages) RestoreFailed(err string) string {
+	return Catalog.Format(msgs.locale, "restoreFailed", map[string]any{"err": err})
+}
+
+// RestoredCount says "{count, plural, other {已恢复 # 项}}"
+// in the language the app shows.
+func RestoredCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).RestoredCount(count) })
+}
+
+// RestoredCount says "{count, plural, other {已恢复 # 项}}"
+// in the language of msgs.
+func (msgs Messages) RestoredCount(count int) string {
+	return Catalog.Format(msgs.locale, "restoredCount", map[string]any{"count": count})
+}
+
+// Restoring says "正在恢复"
+// in the language the app shows.
+func Restoring() string {
+	return i18n.Say(func(l string) string { return In(l).Restoring() })
+}
+
+// Restoring says "正在恢复"
+// in the language of msgs.
+func (msgs Messages) Restoring() string {
+	return Catalog.Format(msgs.locale, "restoring", nil)
+}
+
 // SearchAlbum says "相册"
 // in the language the app shows.
 func SearchAlbum() string {
@@ -3704,6 +3788,42 @@ func TrashDaysLeft(days int) string {
 // in the language of msgs.
 func (msgs Messages) TrashDaysLeft(days int) string {
 	return Catalog.Format(msgs.locale, "trashDaysLeft", map[string]any{"days": days})
+}
+
+// TrashDeleteDetail says "这些照片会被永久删除，无法恢复。"
+// in the language the app shows.
+func TrashDeleteDetail() string {
+	return i18n.Say(func(l string) string { return In(l).TrashDeleteDetail() })
+}
+
+// TrashDeleteDetail says "这些照片会被永久删除，无法恢复。"
+// in the language of msgs.
+func (msgs Messages) TrashDeleteDetail() string {
+	return Catalog.Format(msgs.locale, "trashDeleteDetail", nil)
+}
+
+// TrashDeleteTitle says "{count, plural, other {永久删除 # 项？}}"
+// in the language the app shows.
+func TrashDeleteTitle(count int) string {
+	return i18n.Say(func(l string) string { return In(l).TrashDeleteTitle(count) })
+}
+
+// TrashDeleteTitle says "{count, plural, other {永久删除 # 项？}}"
+// in the language of msgs.
+func (msgs Messages) TrashDeleteTitle(count int) string {
+	return Catalog.Format(msgs.locale, "trashDeleteTitle", map[string]any{"count": count})
+}
+
+// TrashRestore says "恢复"
+// in the language the app shows.
+func TrashRestore() string {
+	return i18n.Say(func(l string) string { return In(l).TrashRestore() })
+}
+
+// TrashRestore says "恢复"
+// in the language of msgs.
+func (msgs Messages) TrashRestore() string {
+	return Catalog.Format(msgs.locale, "trashRestore", nil)
 }
 
 // UnfavoriteFailed says "取消收藏失败：{err}"
