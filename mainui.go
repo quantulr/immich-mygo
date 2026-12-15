@@ -1033,7 +1033,7 @@ func (a *app) headerText() (title, week, count string) {
 		if n := a.main.similar.total; n > 0 {
 			count = locales.CountItems(n)
 		}
-	case a.main.section == sectionAlbums && a.main.albumOpen != nil:
+	case a.main.section == sectionAlbums && a.main.albumOpen != nil && !a.main.results.open:
 		title = a.main.albumOpen.Name
 		if n := a.albumCount(); n > 0 {
 			count = locales.CountItems(n)
