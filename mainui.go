@@ -57,6 +57,10 @@ var selectCheck = style.Of(
 	ui.Animate(&ui.Transition{Animation: albumPickPop, Pose: true, ExitDuration: 90 * time.Millisecond}),
 )
 
+// selectDragSlop is how far the pointer moves on a tile of the selection
+// before the press becomes a drag choosing the tiles it goes over.
+const selectDragSlop = 3
+
 // selectionShade is the shade the selection's bar casts over the photos,
 // deeper in the dark.
 var selectionShade = style.LightDark(style.RGBA(0, 0, 0, 0.22), style.RGBA(0, 0, 0, 0.5))
@@ -456,6 +460,40 @@ type selectState struct {
 	// trashAsk asks before they go to the trash.
 	albumPick *ui.Signal[bool]
 	trashAsk  *ui.Signal[bool]
+	// tiles are the timeline's tiles built, which a drag looks in for the
+	// photo under the pointer; drag is the drag choosing them, and dragClick
+	// the tile whose click a drag just ended, which the click must not toggle.
+	tiles     []selectTile
+	drag      *selectDrag
+	dragClick string
+}
+
+// selectTile is a tile of the timeline built, which a drag reads to find the
+// photo under the pointer. Its element lasts as long as the tile shows.
+type selectTile struct {
+	id   string
+	feed *feed
+	el   ui.Element
+}
+
+// selectDrag is a drag choosing tiles of the timeline's selection: the
+// photos from the one the pointer pressed to the one under it, as a
+// Shift-click would choose them, while those it leaves go out again.
+type selectDrag struct {
+	feed *feed
+	// anchor is the photo pressed, start where the pointer pressed, and at
+	// where it last moved.
+	anchor string
+	start  ui.Point
+	at     ui.Point
+	// hit is the photo under the pointer the drag chose last.
+	hit string
+	// moved tells that the pointer went past the slop, so that the press is a
+	// drag and not a click.
+	moved bool
+	// span are the photos the drag chose, the ones it takes back as it leaves
+	// them.
+	span []string
 }
 
 func newSelectState() selectState {
@@ -3038,6 +3076,9 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 			return ""
 		})
 		tile.Style(style.Cursor(style.CursorPointer))
+		// The drag choosing the selection's tiles reads this tile where it
+		// shows: its element leaves the window when its row scrolls away.
+		a.main.selection.tiles = append(a.main.selection.tiles, selectTile{id: p.ID, feed: f, el: tile})
 		// Only what the timeline shows has a thumbnail, and the cache
 		// keeps what it shows lately. The tile asks again whenever the
 		// state changes, as a load landing does: the loads allowed at
@@ -3059,8 +3100,14 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 			switch ev.Kind {
 			case ui.PointerPress:
 				pressed.Set(true)
+				a.startSelectDrag(f, p, ev)
+			case ui.PointerMove:
+				// The pressed tile hears the moves of the press, wherever the
+				// pointer goes: the drag finds the tiles under it itself.
+				a.moveSelectDrag(f, ev)
 			case ui.PointerRelease, ui.PointerCancel:
 				pressed.Set(false)
+				a.endSelectDrag(f, p, tile, ev, ev.Kind == ui.PointerCancel)
 			}
 		})
 	}
@@ -3117,6 +3164,11 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 			return
 		}
 		if s.on {
+			// A drag that ended on the tile chose it already.
+			if s.dragClick == p.ID {
+				s.dragClick = ""
+				return
+			}
 			s.chosen.Toggle(p.ID)
 			a.changed()
 			return
@@ -3254,6 +3306,7 @@ func (a *app) beginSelect() {
 		return
 	}
 	s := &a.main.selection
+	a.pruneSelectTiles()
 	s.on = true
 	s.feed = a.main.current()
 	s.album = nil
@@ -3280,6 +3333,7 @@ func (a *app) endSelect() {
 	s.chosen.Clear()
 	s.feed = nil
 	s.album = nil
+	s.drag, s.dragClick = nil, ""
 	s.albumPick.Set(false)
 	s.trashAsk.Set(false)
 	a.changed()
@@ -3290,6 +3344,146 @@ func (a *app) endSelect() {
 func (a *app) endSelectShown() {
 	a.endSelect()
 	a.reloadShown()
+}
+
+// startSelectDrag begins the drag choosing the timeline's tiles, from the
+// photo the pointer pressed. The press still toggles the photo as a click
+// unless the pointer moves, which moveSelectDrag follows.
+func (a *app) startSelectDrag(f *feed, p *photo, ev ui.PointerEvent) {
+	s := &a.main.selection
+	s.dragClick = ""
+	if !s.on || p == nil || s.feed != f {
+		s.drag = nil
+		return
+	}
+	s.drag = &selectDrag{feed: f, anchor: p.ID, start: ev.Window, at: ev.Window}
+}
+
+// moveSelectDrag follows the pointer dragging over the timeline, choosing
+// the photos from the one pressed to the one under it, once it went past the
+// slop that tells a drag from a click.
+func (a *app) moveSelectDrag(f *feed, ev ui.PointerEvent) {
+	s := &a.main.selection
+	d := s.drag
+	if d == nil || d.feed != f {
+		return
+	}
+	if !d.moved {
+		dx, dy := ev.Window.X-d.start.X, ev.Window.Y-d.start.Y
+		if dx*dx+dy*dy < selectDragSlop*selectDragSlop {
+			return
+		}
+		d.moved = true
+	}
+	d.at = ev.Window
+	a.selectDragTo(d)
+}
+
+// endSelectDrag ends a drag choosing the timeline's tiles. A drag that moved
+// and ended on the tile it pressed keeps its click from toggling the photo:
+// the drag chose it already.
+func (a *app) endSelectDrag(f *feed, p *photo, tile ui.Element, ev ui.PointerEvent, canceled bool) {
+	s := &a.main.selection
+	d := s.drag
+	if d == nil || d.feed != f {
+		return
+	}
+	s.drag = nil
+	if canceled || !d.moved || p == nil || p.ID != d.anchor {
+		return
+	}
+	if tile.Bounds().Contains(ev.Window) {
+		s.dragClick = d.anchor
+	}
+}
+
+// selectDragTo chooses the photos from the drag's anchor to the one under
+// the pointer, in the order the timeline shows them, and gives back the ones
+// the drag chose before but the range no longer holds.
+func (a *app) selectDragTo(d *selectDrag) {
+	s := &a.main.selection
+	id := a.selectTileAt(d.feed, d.at)
+	if id == "" || id == d.hit {
+		return
+	}
+	var photos []*photo
+	for _, day := range d.feed.days {
+		if day.loaded {
+			photos = append(photos, day.photos...)
+		}
+	}
+	from, to := -1, -1
+	for i, p := range photos {
+		if p.ID == d.anchor {
+			from = i
+		}
+		if p.ID == id {
+			to = i
+		}
+	}
+	if from < 0 || to < 0 {
+		return
+	}
+	d.hit = id
+	if from > to {
+		from, to = to, from
+	}
+	in := make(map[string]struct{}, to-from+1)
+	for i := from; i <= to; i++ {
+		in[photos[i].ID] = struct{}{}
+	}
+	changed := false
+	prev := d.span
+	d.span = nil
+	for _, pid := range prev {
+		if _, ok := in[pid]; !ok && s.chosen.Set(pid, false) {
+			changed = true
+		}
+	}
+	for i := from; i <= to; i++ {
+		pid := photos[i].ID
+		d.span = append(d.span, pid)
+		if s.chosen.Set(pid, true) {
+			changed = true
+		}
+	}
+	if changed {
+		a.changed()
+	}
+}
+
+// selectTileAt is the photo the timeline shows under p, the window's point,
+// as a drag reads it: the last built of the tiles holding it, and none while
+// the point is between tiles.
+func (a *app) selectTileAt(f *feed, p ui.Point) string {
+	s := &a.main.selection
+	live := s.tiles[:0]
+	id := ""
+	for _, t := range s.tiles {
+		if !t.el.Valid() {
+			continue
+		}
+		live = append(live, t)
+		if t.feed == f && t.el.Bounds().Contains(p) {
+			id = t.id
+		}
+	}
+	s.tiles = live
+	return id
+}
+
+// pruneSelectTiles drops the tiles that left the window, which a drag would
+// not find anyway, so that the ones built over a long browsing do not pile
+// up.
+func (a *app) pruneSelectTiles() {
+	s := &a.main.selection
+	live := s.tiles[:0]
+	for _, t := range s.tiles {
+		if t.el.Valid() {
+			live = append(live, t)
+		}
+	}
+	s.tiles = live
 }
 
 // chosenPhotos are the photos of the timeline that the selection holds.
