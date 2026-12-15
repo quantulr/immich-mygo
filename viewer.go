@@ -1594,7 +1594,7 @@ func (a *app) viewerDetails(v *viewer, dark bool) {
 								ui.Text(row.label).Style(style.FontSize(10.5), style.TextColor(f.ink.Alpha(0.55)))
 								if row.copyable {
 									ui.Row().Style(style.Gap(4), style.Align(style.Start)).Children(func() {
-										ui.Text(row.value).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(f.ink))
+										ui.Text(row.value).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(f.ink)).Selectable()
 										a.detailCopyButton(f, row.value)
 									})
 									return
