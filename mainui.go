@@ -438,8 +438,7 @@ func newAlbumUpload() albumUpload {
 
 // selectState is the timeline's choice of many assets at once: the ones
 // chosen, the timeline they belong to, and the request that takes them all.
-// albumPick shows the albums they can be added to, and trashAsk asks before
-// they go to the trash.
+// albumPick shows the albums they can be added to.
 type selectState struct {
 	on     bool
 	chosen *ui.Set[string]
@@ -456,10 +455,8 @@ type selectState struct {
 	busy   bool
 	action string
 	seq    int
-	// albumPick shows the albums of the dialog that adds the chosen to one;
-	// trashAsk asks before they go to the trash.
+	// albumPick shows the albums of the dialog that adds the chosen to one.
 	albumPick *ui.Signal[bool]
-	trashAsk  *ui.Signal[bool]
 	// tiles are the timeline's tiles built, which a drag looks in for the
 	// photo under the pointer; drag is the drag choosing them, and dragClick
 	// the tile whose click a drag just ended, which the click must not toggle.
@@ -500,7 +497,6 @@ func newSelectState() selectState {
 	return selectState{
 		chosen:    ui.NewSet[string](),
 		albumPick: ui.NewSignal(false),
-		trashAsk:  ui.NewSignal(false),
 	}
 }
 
@@ -3313,7 +3309,6 @@ func (a *app) beginSelect() {
 	s.chosen.Clear()
 	s.busy, s.action = false, ""
 	s.albumPick.Set(false)
-	s.trashAsk.Set(false)
 	a.changed()
 }
 
@@ -3335,7 +3330,6 @@ func (a *app) endSelect() {
 	s.album = nil
 	s.drag, s.dragClick = nil, ""
 	s.albumPick.Set(false)
-	s.trashAsk.Set(false)
 	a.changed()
 }
 
@@ -3597,12 +3591,16 @@ func (a *app) selectBar() {
 		a.rev.Get()
 		return a.main.selection.on
 	}, func() {
-		// Escape leaves the selection, unless a dialog or a focused field
-		// handles the key first.
+		// Escape leaves the selection, and Delete moves the chosen assets to the
+		// trash at once, unless a dialog or a focused field handles the key
+		// first.
 		ui.Overlay(func() {
-			esc := ui.Box()
-			esc.OverlayShortcut(0, ui.KeyEscape, func() {
+			keys := ui.Box()
+			keys.OverlayShortcut(0, ui.KeyEscape, func() {
 				a.endSelectShown()
+			})
+			keys.OverlayShortcut(0, ui.KeyDelete, func() {
+				a.trashChosen()
 			})
 		})
 		a.selectionBar()
@@ -3688,7 +3686,7 @@ func (a *app) selectionBar() {
 		}
 		a.selectionAction(func() *ui.SVG { return deleteIcon }, func() string {
 			return locales.SelectionTrash()
-		}, true, disabled, a.askTrashChosen)
+		}, true, disabled, a.trashChosen)
 	})
 }
 
@@ -3724,14 +3722,9 @@ func (a *app) selectionAction(icon func() *ui.SVG, label func() string, danger b
 }
 
 // selectionDialogs shows what the bar's actions ask: the albums the chosen
-// assets can be added to, and the alert before they go to the trash.
+// assets can be added to.
 func (a *app) selectionDialogs() {
 	s := &a.main.selection
-	ui.AlertDialog(s.trashAsk, func() string {
-		return locales.MoveToTrashTitle(s.chosen.Len())
-	}, locales.MoveToTrashDetail(),
-		ui.AlertButton{Label: locales.CommonCancel()},
-		ui.AlertButton{Label: locales.SelectionTrash(), Destructive: true, OnClick: a.trashChosen})
 	ui.Dialog(s.albumPick, func(panel ui.Element) {
 		a.selectionAlbumDialog(panel)
 	})
@@ -3871,16 +3864,6 @@ func (a *app) setChosenFavorite() {
 			}
 		})
 	}()
-}
-
-// askTrashChosen asks before the chosen assets go to the trash.
-func (a *app) askTrashChosen() {
-	s := &a.main.selection
-	if s.busy || s.chosen.Len() == 0 {
-		return
-	}
-	s.trashAsk.Set(true)
-	a.changed()
 }
 
 // trashChosen moves the chosen assets to the server's trash, and takes them
