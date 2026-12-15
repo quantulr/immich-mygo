@@ -173,6 +173,26 @@ type feed struct {
 	pageAt float32
 }
 
+// albumReveal is an asset the image page's details opened an album for:
+// the album page scrolls the asset to the middle of the list, lights it up
+// against the rest of the window, and lets the light go out by itself.
+type albumReveal struct {
+	album string
+	asset string
+	// day is the asset's capture-local day, "2006-01-02": the day's month
+	// names the bucket to load when no day loaded holds the asset.
+	day string
+	// located tells that the page scrolled to the asset and shows it in the
+	// spotlight; done tells that the spotlight went out, which ends the
+	// reveal. missing tells that the album holds no day the page can show
+	// it in, so that the page stops asking. retried tells that the month
+	// naming its day has been loaded once more to look for it.
+	located bool
+	done    bool
+	missing bool
+	retried bool
+}
+
 // peopleList is the people the search's people picker offers, and how
 // loading them went.
 type peopleList struct {
@@ -464,6 +484,10 @@ type mainState struct {
 	albumFeed  feed
 	albumBack  *albumBackdrop
 	albumQuery *ui.Signal[string]
+	// albumReveal is the asset the image page's details opened the album
+	// for, which the page shows in the middle of the list, in a spotlight
+	// that goes out by itself.
+	albumReveal *albumReveal
 	// albumRename and albumDelete are the dialogs of the grid: the one
 	// gives an album another name, the other asks before deleting it.
 	albumRename albumRenameState
@@ -2486,12 +2510,42 @@ func (a *app) timeline(f *feed) {
 		})
 	}).Header(func(r timelineRow) bool {
 		return r.row == 0
-	}).EstimatedRowHeight(photoTileH+photoGap).Style(style.Grow(1), style.Dynamic(func() style.Attr {
+	}).EstimatedRowHeight(photoTileH + photoGap)
+	list.Style(style.Grow(1), style.Dynamic(func() style.Attr {
 		// No padding at the top: a scroll container clips to its padding box,
 		// so rows scrolled above the content box would paint in a top
 		// padding strip, above the heading pinned at the content box's top.
 		return style.Padding(0, 12, bottom(), 12)
 	})).TrackScroll(f.scroll)
+	// The album page the image page's details opened scrolls to the photo it
+	// opened for once its row shows, into the middle of the list, and lights
+	// it up against the rest of the window. The list scrolls to the row by
+	// index, measuring the rows above it rather than estimating them, which
+	// lands it wherever the page had scrolled to before.
+	ui.Watch(func() int {
+		a.rev.Get()
+		return a.albumRevealRow(f)
+	}, func(row, prev int) {
+		if row < 0 {
+			return
+		}
+		list.ScrollTo(row, style.Center)
+		r := a.main.albumReveal
+		if r == nil {
+			return
+		}
+		r.located = true
+		a.changed()
+		// The spotlight goes out by itself, and the reveal with it.
+		ui.Current().After(albumSpotlightLife, func() {
+			if a.main.albumReveal != r || !r.located {
+				return
+			}
+			r.located = false
+			r.done = true
+			a.changed()
+		})
+	})
 	// MyGo's keys page a list at once, with no glide; the section's pages
 	// go as the wheel does. A window shortcut yields to what the focus
 	// takes, and a dialog's layer above holds it.
@@ -3042,6 +3096,12 @@ func (a *app) photoTile(f *feed, day int, d *timelineDay, j, cols int) {
 		})
 		ui.Show(func() bool {
 			a.rev.Get()
+			return p != nil && a.albumPhotoSpotlit(f, p.ID)
+		}, func() {
+			a.albumSpotlight(tile)
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
 			return s.on && p != nil
 		}, func() {
 			a.photoSelectMark(p.ID)
@@ -3083,6 +3143,83 @@ func (a *app) photoSelectMark(id string) {
 			ui.Icon(checkIcon).Style(style.Width(11), style.Height(11), style.TextColor(style.Palette.AccentText))
 		})
 	})
+}
+
+// albumSpotlightLife is how long the album page keeps the spotlight on the
+// photo the image page's details opened it for, before it fades away.
+const albumSpotlightLife = 2600 * time.Millisecond
+
+// albumPhotoSpotlit tells that the tile is the photo the image page's
+// details opened the album for, which the spotlight lights up.
+func (a *app) albumPhotoSpotlit(f *feed, id string) bool {
+	r := a.main.albumReveal
+	return r != nil && r.located && !r.done && r.asset == id && f == &a.main.albumFeed
+}
+
+// albumSpotlight dims the window around a tile of the album page and rings
+// it in the accent color, so that the place the image page's details opened
+// the album for shows among the rest. It goes out by itself.
+func (a *app) albumSpotlight(tile ui.Element) {
+	ui.Overlay(func() {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0),
+			style.Width(style.Fill), style.Height(style.Fill)).
+			Material(&albumSpotlightPaint{tile: tile}).IgnoreInput(true)
+	})
+}
+
+// albumSpotlightPaint paints the album page's spotlight: the window dimmed but
+// for the tile, which a ring in the accent color outlines, pulsing, until
+// the light fades out with albumSpotlightLife.
+type albumSpotlightPaint struct {
+	tile  ui.Element
+	start time.Time
+}
+
+func (m *albumSpotlightPaint) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
+	now := p.Now()
+	if m.start.IsZero() {
+		m.start = now
+	}
+	elapsed := max(now.Sub(m.start), 0)
+	if elapsed >= albumSpotlightLife {
+		return
+	}
+	fade := float32(1)
+	if rem := albumSpotlightLife - elapsed; rem < 400*time.Millisecond {
+		fade = float32(rem) / float32(400*time.Millisecond)
+	}
+	dim := style.RGBA(0, 0, 0, 0.42*fade)
+	hole := m.tile.Bounds()
+	if hole.W <= 0 || hole.H <= 0 {
+		// Not laid out yet: dim it all, and punch the hole next frame.
+		p.Fill(box, dim, 0)
+		p.RepaintNext()
+		return
+	}
+	// Dim the window but for the tile, whose rounded corners the hole
+	// follows: the two subpaths, filled evenly, leave it out.
+	var spot ui.Path
+	spot.MoveTo(box.X, box.Y).LineTo(box.X+box.W, box.Y).
+		LineTo(box.X+box.W, box.Y+box.H).LineTo(box.X, box.Y+box.H).Close()
+	{
+		const radius = 8
+		x, y, w, h := hole.X, hole.Y, hole.W, hole.H
+		spot.MoveTo(x+radius, y).LineTo(x+w-radius, y).QuadTo(x+w, y, x+w, y+radius).
+			LineTo(x+w, y+h-radius).QuadTo(x+w, y+h, x+w-radius, y+h).
+			LineTo(x+radius, y+h).QuadTo(x, y+h, x, y+h-radius).
+			LineTo(x, y+radius).QuadTo(x, y, x+radius, y).Close()
+	}
+	p.FillPath(spot.FillRule(ui.EvenOdd), dim)
+	// The ring pulses in the accent color, a soft halo around it; it holds
+	// still where the desktop asks for less motion.
+	phase := float32(1)
+	if !p.ReduceMotion() {
+		phase = 0.5 + 0.5*float32(math.Sin(float64(elapsed)/float64(800*time.Millisecond)*2*math.Pi))
+	}
+	accent := p.Theme().Accent
+	p.Shadow(hole, 8, 0, 0, 10+10*phase, 3, accent.Alpha(0.18*fade))
+	p.Border(hole, accent.Alpha((0.45+0.55*phase)*fade), 2+2*phase, 8)
+	p.RepaintNext()
 }
 
 // favoriteBadge marks a favorite's tile as one; the favorites page leaves
@@ -3759,6 +3896,8 @@ func (a *app) loadDay(f *feed, i int) {
 				}
 				a.viewerStepDay(f, from, step)
 			}
+			// A day the album page was opened for may have come with it.
+			a.revealAlbumPhoto()
 		})
 	}()
 }
@@ -3880,7 +4019,7 @@ func (a *app) albumGrid(f *feed) {
 		})
 		a.albumContextMenu(cell, al)
 		cell.OnClick(func() {
-			a.openAlbum(al)
+			a.openAlbum(al, nil)
 		})
 	}).CellSize(168, 176).Style(style.Grow(1), style.Margin(12, 0, 0, 0), style.Padding(0, 12, 12, 12))
 }
@@ -4497,9 +4636,12 @@ func uploadOverall(files []uploadFile) float64 {
 }
 
 // openAlbum shows an album's days in place of the grid. The album last
-// open keeps its days, which show at once.
-func (a *app) openAlbum(al *album) {
+// open keeps its days, which show at once. reveal is the asset the image
+// page's details opened the album for, which the page shows in the middle of
+// the list, in a spotlight that goes out by itself, or nil.
+func (a *app) openAlbum(al *album, reveal *albumReveal) {
 	a.main.albumOpen = al
+	a.main.albumReveal = reveal
 	// The page shows now, not when the album's days land: one whose days
 	// are here already loads nothing, and one whose days load waits as it
 	// opens.
@@ -4507,10 +4649,12 @@ func (a *app) openAlbum(al *album) {
 	f := &a.main.albumFeed
 	if f.source.album == al.ID && (f.loaded || f.loading) {
 		if f.loading || !f.stale {
+			a.revealAlbumPhoto()
 			return
 		}
 		// The album's days are stale: they show until the fresh ones come.
 		a.reloadFeed(f)
+		a.revealAlbumPhoto()
 		return
 	}
 	// The loads of the last album go on numbering, so that one finishing
@@ -4525,6 +4669,7 @@ func (a *app) openAlbum(al *album) {
 	}
 	*f = feed{source: timelineSource{album: al.ID}, attempt: attempt, carried: carried}
 	a.loadTimeline(f)
+	a.revealAlbumPhoto()
 }
 
 // revealAlbum shows an album's page from wherever the window is, for a
@@ -4547,12 +4692,87 @@ func (a *app) revealAlbum(al *album) {
 			return
 		}
 	}
-	a.openAlbum(al)
+	a.openAlbum(al, nil)
+}
+
+// revealAlbumPhoto scrolls the album page to the asset the image page's
+// details opened it for, into the middle of the list, and lights it up in a
+// spotlight, once the day holding it has loaded.
+func (a *app) revealAlbumPhoto() {
+	r := a.main.albumReveal
+	f := &a.main.albumFeed
+	if r == nil || r.located || r.done || r.missing || !f.loaded || f.loading ||
+		a.main.section != sectionAlbums || a.main.albumOpen == nil ||
+		a.main.albumOpen.ID != r.album || f.source.album != r.album {
+		return
+	}
+	// A day already loaded that holds the asset shows where it is now: the
+	// timeline's watch scrolls to its row.
+	if a.albumRevealRow(f) >= 0 {
+		return
+	}
+	// The asset's day may lie in a month not loaded here, or in one loaded
+	// before the album took it: load the month its day names, once, and
+	// look again when the bucket lands.
+	month := ""
+	if len(r.day) >= 7 {
+		month = r.day[:7]
+	}
+	for i, d := range f.days {
+		if month == "" || len(d.bucket) < 7 || d.bucket[:7] != month {
+			continue
+		}
+		if d.loaded && !d.reload && !d.loading {
+			if r.retried {
+				break
+			}
+			// The month loaded before the album last changed: load it again,
+			// as the asset may have come since.
+			r.retried = true
+			d.reload = true
+		} else {
+			// The month is fresh, or on its way: its answer ends the search.
+			r.retried = true
+		}
+		a.loadDay(f, i)
+		return
+	}
+	// The days are here and none holds the asset: it left the album, or
+	// the page does not show it.
+	r.missing = true
+}
+
+// albumRevealRow is the row of the album page that holds the asset the image
+// page's details opened the album for, or -1 while the page holds none of it.
+// The row counts the headings and rows of the days before the asset's day, as
+// the timeline's rows do.
+func (a *app) albumRevealRow(f *feed) int {
+	r := a.main.albumReveal
+	if r == nil || r.located || r.done || r.missing || !f.loaded || f.loading ||
+		f != &a.main.albumFeed || a.main.section != sectionAlbums ||
+		a.main.albumOpen == nil || a.main.albumOpen.ID != r.album ||
+		f.source.album != r.album {
+		return -1
+	}
+	cols := a.timelineCols()
+	row := 0
+	for _, d := range f.days {
+		if d.loaded {
+			for j, p := range d.photos {
+				if p.ID == r.asset {
+					return row + 1 + j/cols
+				}
+			}
+		}
+		row += timelineDayRows(d, cols)
+	}
+	return -1
 }
 
 // closeAlbum leaves the open album for what opened it: the grid of albums,
 // or, for an album the image page's details opened, that page again.
 func (a *app) closeAlbum() {
+	a.main.albumReveal = nil
 	a.endSelect()
 	if b := a.main.albumBack; b != nil {
 		a.main.albumBack = nil
@@ -4638,6 +4858,7 @@ func (a *app) selectSection(s section) {
 		a.closeSearch()
 	}
 	a.main.albumBack = nil
+	a.main.albumReveal = nil
 	if s != sectionAlbums {
 		a.main.albumOpen = nil
 	}
@@ -5184,6 +5405,8 @@ func (a *app) loadTimeline(f *feed) {
 			// The top of the timeline comes first, before the list can
 			// tell what it shows.
 			a.loadDay(f, 0)
+			// An album opened for a photo may want the month holding it.
+			a.revealAlbumPhoto()
 		})
 	}()
 }

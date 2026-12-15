@@ -1815,6 +1815,9 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 	if v == nil {
 		return
 	}
+	// The album opens on the photo's own place in it, which the page marks
+	// once the day holding it has loaded.
+	reveal := &albumReveal{album: al.ID, asset: v.id, day: viewerDay(v)}
 	b := &albumBackdrop{
 		viewer:      v,
 		section:     a.main.section,
@@ -1839,7 +1842,20 @@ func (a *app) openDetailAlbum(al assetAlbum) {
 	if f := &a.main.albums; (!f.loaded || f.stale) && !f.loading {
 		a.loadAlbums(f)
 	}
-	a.openAlbum(&album{ID: al.ID, Name: al.Name, Count: al.Count, Cover: al.Cover, Bm: al.Bm})
+	a.openAlbum(&album{ID: al.ID, Name: al.Name, Count: al.Count, Cover: al.Cover, Bm: al.Bm}, reveal)
+}
+
+// viewerDay is the capture-local day of the asset the image page shows: the
+// day its timeline named, or, for a page opened from search or similar
+// photos, the day the details read.
+func viewerDay(v *viewer) string {
+	if _, err := time.Parse("2006-01-02", v.dayKey); err == nil {
+		return v.dayKey
+	}
+	if v.details != nil && !v.details.Taken.IsZero() {
+		return v.details.Taken.Format("2006-01-02")
+	}
+	return ""
 }
 
 // viewerDetailsError tells why the details did not come, and offers to try
