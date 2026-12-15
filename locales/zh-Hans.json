@@ -315,7 +315,7 @@
       "n": { "type": "int" }
     }
   },
-  "trashDaysLeft": "{days, plural, =0 {即将删除} other {剩余 # 天}}",
+  "trashDaysLeft": "{days, plural, =0 {即将删除} other {# 天}}",
   "unfavoriteFailed": "取消收藏失败：{err}",
   "unfavoritedCount": "{count, plural, other {已取消收藏 # 项}}",
   "unfavoriting": "正在取消收藏",

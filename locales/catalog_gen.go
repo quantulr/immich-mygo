@@ -3694,13 +3694,13 @@ func (msgs Messages) TileVideoNumber(n int) string {
 	return Catalog.Format(msgs.locale, "tileVideoNumber", map[string]any{"n": n})
 }
 
-// TrashDaysLeft says "{days, plural, =0 {即将删除} other {剩余 # 天}}"
+// TrashDaysLeft says "{days, plural, =0 {即将删除} other {# 天}}"
 // in the language the app shows.
 func TrashDaysLeft(days int) string {
 	return i18n.Say(func(l string) string { return In(l).TrashDaysLeft(days) })
 }
 
-// TrashDaysLeft says "{days, plural, =0 {即将删除} other {剩余 # 天}}"
+// TrashDaysLeft says "{days, plural, =0 {即将删除} other {# 天}}"
 // in the language of msgs.
 func (msgs Messages) TrashDaysLeft(days int) string {
 	return Catalog.Format(msgs.locale, "trashDaysLeft", map[string]any{"days": days})
